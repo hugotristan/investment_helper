@@ -99,7 +99,7 @@ export function calculatePortfolioPerformance({ book, histories = {}, fxHistory 
   const settlement = (entry) => {
     if (entry.cashCurrency) return convert(entry.cashAmount, entry.cashCurrency, entry.date);
     if (entry.currency === "EUR" && ledger.settings.baseCurrency === "EUR") {
-      return entry.type === "buy" ? entry.amount + entry.fee : entry.type === "sell" ? entry.amount - entry.fee : entry.amount;
+      return entry.type === "buy" ? entry.totalCost??entry.amount + entry.fee : entry.type === "sell" ? entry.totalProceeds??entry.amount - entry.fee : entry.amount;
     }
     reasons.add("Foreign transactions need their actual converted cash amounts before performance can be calculated.");
     return null;
@@ -152,12 +152,12 @@ export function calculatePortfolioPerformance({ book, histories = {}, fxHistory 
   const applyCash = (entry) => {
     if (entry.cashAlreadyRecorded) {
       cashComplete = false;
-      reasons.add("A historical purchase is already reflected in recorded cash. Reconcile historical cash/funding before calculating period returns.");
+      reasons.add("A historical trade is already reflected in recorded cash. Reconcile historical cash/funding before calculating period returns.");
       return;
     }
     const cashCurrency = entry.cashCurrency || entry.currency;
     let amount = entry.cashCurrency ? entry.cashAmount : entry.type === "buy" ? entry.totalCost ?? entry.amount + entry.fee
-      : entry.type === "sell" ? entry.amount - entry.fee : entry.amount;
+      : entry.type === "sell" ? entry.totalProceeds??entry.amount - entry.fee : entry.amount;
     if (["buy", "withdrawal", "fee"].includes(entry.type)) amount = -amount;
     cash.set(cashCurrency, add(cash.has(cashCurrency) ? cash.get(cashCurrency) : 0, amount));
     if (!entry.cashCurrency && entry.currency !== ledger.settings.baseCurrency) cashComplete = false;
@@ -184,7 +184,7 @@ export function calculatePortfolioPerformance({ book, histories = {}, fxHistory 
       let tradeFee = 0;
       if (entry.fee > 0) {
         if (entry.currency !== "EUR") methodology.feesEstimated = true;
-        const nativeNet = entry.type === "buy" ? entry.totalCost ?? entry.amount + entry.fee : entry.amount - entry.fee;
+        const nativeNet = entry.type === "buy" ? entry.totalCost ?? entry.amount + entry.fee : entry.totalProceeds??entry.amount - entry.fee;
         tradeFee = entry.currency === "EUR" ? entry.fee : euros !== null && nativeNet > 0
           ? finite(euros * entry.fee / nativeNet) : convert(entry.fee, entry.currency, entry.date);
       }

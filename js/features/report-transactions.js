@@ -16,9 +16,9 @@ export function initializeTransactionReport() {
   reportElement("reportTransactionsNext").addEventListener("click", () => { page++; render(); });
   reportElement("reportTransactionsExport").addEventListener("click", () => {
     if (!current?.rows.length) return;
-    downloadReport("transactions.csv", ["Date", "Type", "Ticker", "Currency", "Quantity", "Price", "Gross amount", "Fee", "Cash currency", "Net cash movement", "Recorded EUR movement", "Note", "ID", "Execution UTC", "Broker total native cost", "Recorded EUR cost basis", "Cash already recorded"],
+    downloadReport("transactions.csv", ["Date", "Type", "Ticker", "Currency", "Quantity", "Price", "Gross amount", "Fee", "Cash currency", "Net cash movement", "Recorded EUR movement", "Note", "ID", "Execution UTC", "Broker total native cost", "Recorded EUR cost basis", "Cash already recorded", "Broker gross proceeds", "Broker net proceeds", "EUR sale settlement"],
       current.rows.map((row) => [row.date, TRANSACTION_LABELS[row.type], row.ticker, row.currency, row.quantity, row.price, row.amount, row.fee || 0, row.cash.currency, row.cash.amount, row.cash.eurAmount, row.note, row.id,
-        row.executedAt, row.totalCost, row.type === "buy" && row.cashCurrency === "EUR" ? row.cashAmount : null, row.cashAlreadyRecorded ?? false]));
+        row.executedAt, row.totalCost, row.type === "buy" && row.cashCurrency === "EUR" ? row.cashAmount : null, row.cashAlreadyRecorded ?? false,row.grossProceeds,row.totalProceeds,row.type==='sell'&&row.cashCurrency==='EUR'?row.cashAmount:null]));
   });
   refreshTransactionReport();
 }
@@ -39,7 +39,7 @@ function render() {
   reportElement("reportTransactionsNext").disabled = (page + 1) * PAGE_SIZE >= rows.length;
   reportElement("reportTransactionsPage").textContent = `Page ${page + 1} of ${Math.ceil(rows.length / PAGE_SIZE)}`;
   const nativeMoney = (row, value) => {
-    const net = row.totalCost ?? row.amount + (row.type === "buy" ? row.fee || 0 : row.type === "sell" ? -(row.fee || 0) : 0);
+    const net = row.totalCost ?? row.totalProceeds??row.amount + (row.type === "buy" ? row.fee || 0 : row.type === "sell" ? -(row.fee || 0) : 0);
     const eurValue = row.currency === "EUR" ? value : row.cash.currency === "EUR" && net > 0 ? value * (row.cashAmount ?? Math.abs(row.cash.amount)) / net : null;
     return escapeHtml(portfolioMoney(value, row.currency, { eurValue }));
   };

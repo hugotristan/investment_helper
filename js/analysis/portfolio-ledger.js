@@ -6,7 +6,7 @@ import { normalizeRetirementScenario } from "./retirement-assumptions.js";
 const CURRENCIES = new Set(["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD"]);
 const TYPES = new Set(["buy", "sell", "deposit", "withdrawal", "dividend", "fee", "opening_cash"]);
 const BOOK_KEYS = ["schemaVersion", "id", "settings", "openingHoldings", "transactions", "createdAt", "updatedAt", "legacyPortfolioInput", "organization", "dividendAssumptions", "retirementScenario"];
-const TRANSACTION_KEYS = ["id", "type", "date", "currency", "ticker", "quantity", "price", "amount", "fee", "note", "cashCurrency", "cashAmount", "executedAt", "totalCost", "cashAlreadyRecorded"];
+const TRANSACTION_KEYS = ["id", "type", "date", "currency", "ticker", "quantity", "price", "amount", "fee", "note", "cashCurrency", "cashAmount", "executedAt", "totalCost", "cashAlreadyRecorded", "grossProceeds", "totalProceeds"];
 const tallinnDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Tallinn", year: "numeric", month: "2-digit", day: "2-digit" });
 
 export function portfolioToday(now = Date.now()) {
@@ -172,13 +172,23 @@ function transaction(input, startDate, today, strict, baseCurrency, now) {
     if (Math.abs(result.totalCost - (result.amount + result.fee)) > unit / 2 + 1e-8) throw new TypeError("Broker total cost must reconcile with quantity × price plus fees within native currency rounding.");
   }
   if (Object.hasOwn(input, "cashAlreadyRecorded")) {
-    if (type !== "buy" || typeof input.cashAlreadyRecorded !== "boolean" || !hasCashCurrency || result.cashCurrency !== "EUR" || result.cashAmount <= 0) throw new TypeError("Previously recorded cash applies only to purchases with an exact positive EUR cost basis.");
+    if (!isTrade || typeof input.cashAlreadyRecorded !== "boolean" || !hasCashCurrency || result.cashCurrency !== "EUR" || (type==='buy' && result.cashAmount <= 0)) throw new TypeError("Previously recorded cash applies only to trades with exact EUR settlement (positive EUR cost for purchases).");
     result.cashAlreadyRecorded = input.cashAlreadyRecorded;
+  }
+  if(Object.hasOwn(input,'grossProceeds')||Object.hasOwn(input,'totalProceeds')) {
+    if(type!=='sell'||!Object.hasOwn(input,'grossProceeds')||!Object.hasOwn(input,'totalProceeds'))throw new TypeError('Exact gross and net proceeds apply together only to sales.');
+    const factor=currency==='JPY'?1:100;
+    result.grossProceeds=number(input.grossProceeds,'Broker gross proceeds',strict,true);
+    result.totalProceeds=number(input.totalProceeds,'Broker net proceeds',strict);
+    if([result.grossProceeds,result.totalProceeds].some(v=>Math.abs(v*factor-Math.round(v*factor))>0.00001)||Math.abs(result.grossProceeds-result.amount)>0.5/factor+1e-8||result.fee>result.grossProceeds||Math.abs(result.totalProceeds-(result.grossProceeds-result.fee))>0.5/factor+1e-8)throw new TypeError('Broker proceeds must reconcile to quantity × price less fees within native minor-unit rounding.');
+    result.amount=result.grossProceeds;
+    if(result.cashCurrency==='EUR'&&currency==='EUR'&&Math.abs(result.cashAmount-result.totalProceeds)>1e-8)throw new TypeError('EUR sale settlement must match net EUR proceeds.');
   }
   return result;
 }
 
 function projectNormalized(book) {
+  const realizedSales=[];
   const positions = new Map();
   const eurCosts = new Map();
   const manual = [];
@@ -228,11 +238,16 @@ function projectNormalized(book) {
         if (!holding || entry.quantity - holding.shares > tolerance) throw new TypeError(`Cannot sell more ${entry.ticker} shares than are held in ${currency} on ${entry.date}.`);
         const remaining = holding.shares - entry.quantity;
         const previousShares = holding.shares;
+        const nativeCost=finite(entry.quantity*holding.averageCost);
         holding.shares = Math.abs(remaining) <= tolerance ? 0 : remaining;
         const eurCost = eurCosts.get(key);
+        const disposedEurCost=eurCost===null?null:finite(eurCost*entry.quantity/previousShares);
+        const net=entry.totalProceeds??finite(amount-fee);
+        const eurProceeds=entry.cashCurrency==='EUR'?entry.cashAmount:!entry.cashCurrency&&currency==='EUR'?net:null;
+        realizedSales.push({transactionId:entry.id,ticker:entry.ticker,currency,quantity:entry.quantity,nativeCostBasis:nativeCost,netNativeProceeds:net,nativeRealizedGain:finite(net-nativeCost),eurCostBasis:disposedEurCost,eurProceeds,eurRealizedGain:disposedEurCost===null||eurProceeds===null?null:finite(eurProceeds-disposedEurCost)});
         eurCosts.set(key, holding.shares === 0 ? 0 : eurCost === null ? null : finite(eurCost * (holding.shares / previousShares)));
         if (!holding.shares) holding.averageCost = 0;
-        change = finite(amount - fee);
+        change = entry.totalProceeds??finite(amount - fee);
       }
     } else if (type === "withdrawal" || type === "fee") change = -amount;
     const cashCurrency = entry.cashCurrency || currency;
@@ -252,7 +267,7 @@ function projectNormalized(book) {
     .map(({ currency }) => `${currency} cash is negative. Funding history may be incomplete.`);
   if (!complete) warnings.push(`Reporting cash in ${baseCurrency} needs actual converted cash amounts for ${missingTransactionIds.length} foreign-currency transaction${missingTransactionIds.length === 1 ? "" : "s"}. The balance is incomplete.`);
   if (manual.length) warnings.push("Amount-only legacy holdings do not provide share quantities or cost basis.");
-  return { holdings: [...positions.values()].filter(({ shares }) => shares > 0).map((holding) => ({ ...holding })).concat(manual),
+  return { realizedSales,holdings: [...positions.values()].filter(({ shares }) => shares > 0).map((holding) => ({ ...holding })).concat(manual),
     eurCostBases: [...positions.entries()].filter(([, holding]) => holding.shares > 0)
       .map(([key, holding]) => ({ id: holding.id, ticker: holding.ticker, currency: holding.currency, costBasis: eurCosts.get(key) ?? null })),
     cash: balances, reportingCash, warnings };

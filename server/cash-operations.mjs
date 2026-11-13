@@ -2,6 +2,7 @@ import { readCloudRecord, validateCloudBook } from "./cloud-store.mjs";
 import { normalizeTransaction, portfolioToday, projectPortfolioBook } from "../js/analysis/portfolio-ledger.js";
 import { ApiError } from "./request-body.mjs";
 import { purchaseInput, purchaseEntry, validatePurchaseForBook } from "./stock-purchase.mjs";
+import {saleInput,saleEntry,validateSaleForBook} from './stock-sale.mjs';
 
 const currencies = ["EUR", "USD", "GBP", "JPY", "CHF", "CAD", "AUD"];
 const id = () => crypto.randomUUID().replaceAll("-", "");
@@ -36,12 +37,12 @@ export function receipt(row, origin, now) {
       : status === "confirmed" ? "This bookkeeping operation was recorded. Retrying this idempotency key does not create another transaction."
         : "No new transaction can be recorded from this proposal. Prepare a new request with a new idempotency key if needed." };
 }
-export async function prepareCashOperation(env, userId, actor, input, { reverse = false, purchase = false, origin, now = Date.now() }) {
+export async function prepareCashOperation(env, userId, actor, input, { reverse = false, purchase = false, sale=false, origin, now = Date.now() }) {
   const idempotencyKey = key(input.idempotency_key);
   if (!reverse && (Object.hasOwn(input, "date") && typeof input.date !== "string" || Object.hasOwn(input, "currency") && typeof input.currency !== "string")) fail(400, "INVALID_DEPOSIT", "Date and currency must be strings when supplied.");
   const currency = input.currency ?? "EUR";
   if (!currencies.includes(currency)) fail(400, "INVALID_CURRENCY", "Choose EUR, USD, GBP, JPY, CHF, CAD or AUD.");
-  const request = purchase ? purchaseInput(input, now) : reverse ? { kind: "reversal", operationId: operationId(input.operation_id) }
+  const request = sale?saleInput(input,now):purchase ? purchaseInput(input, now) : reverse ? { kind: "reversal", operationId: operationId(input.operation_id) }
     : { kind: "deposit", amount: cashAmount(input.amount, currency), currency, requestedDate: input.date ?? null };
   const previous = await env.DB.prepare("SELECT * FROM cash_operations WHERE user_id = ? AND idempotency_key = ?").bind(userId, idempotencyKey).first();
   if (previous) {
@@ -51,7 +52,8 @@ export async function prepareCashOperation(env, userId, actor, input, { reverse 
   const record = await readCloudRecord(env, userId, "portfolio", now);
   if (!record.book) fail(409, "NO_PORTFOLIO", "Start portfolio tracking before recording cash deposits.");
   let amount = request.amount, date = request.requestedDate ?? portfolioToday(now), nativeCurrency = currency, reversesId = null, settlement = null;
-  let purchasePreview;
+  let purchasePreview,salePreview;
+  if(sale){const checked=validateSaleForBook(request,record.book,now);amount=request.netProceeds;nativeCurrency=request.currency;date=checked.entry.date;settlement=request.eurSettlement;salePreview={...checked.preview,recordedCashAfter:projectPortfolioBook({...record.book,transactions:[...record.book.transactions,checked.entry]}).reportingCash.amount};}
   if (purchase) {
     const entry = validatePurchaseForBook(request, record.book, now);
     amount = request.totalNativeCost; nativeCurrency = request.currency; date = entry.date; settlement = request.eurCostBasis;
@@ -75,12 +77,12 @@ export async function prepareCashOperation(env, userId, actor, input, { reverse 
     }
     amount = proposal.amount; nativeCurrency = proposal.currency; date = proposal.date; reversesId = original.id; settlement = result.cashAmount;
   }
-  const check = normalizeTransaction({ id: "cash-preview", type: reverse ? "withdrawal" : "deposit", date, currency: nativeCurrency, amount },
+  const check = purchase||sale?{ok:true}:normalizeTransaction({ id: "cash-preview", type: reverse ? "withdrawal" : "deposit", date, currency: nativeCurrency, amount },
     { startDate: record.book.settings.startDate, baseCurrency: record.book.settings.baseCurrency, now });
   if (!check.ok) fail(400, "INVALID_DEPOSIT", check.error);
   const operationIdValue = id(), createdAt = new Date(now).toISOString();
   const proposal = { input: request, amount, currency: nativeCurrency, date, baseCurrency: record.book.settings.baseCurrency, settlement,
-    ...(purchase ? { purchasePreview } : {}) };
+    ...(purchase ? { purchasePreview } : {}),...(sale?{salePreview}:{}) };
   const payload = JSON.stringify(proposal);
   try {
     await env.DB.batch([
@@ -101,10 +103,10 @@ export async function cashOperationStatus(env, userId, operationIdValue, origin,
   return { ...receipt(row, origin, now), audit: audit.results };
 }
 
-export async function confirmCashOperation(env, userId, operationIdValue, csrf, { cancel = false, settledAmount, purchaseAcknowledged = false, now = Date.now() } = {}) {
+export async function confirmCashOperation(env, userId, operationIdValue, csrf, { cancel = false, settledAmount, purchaseAcknowledged = false,saleAcknowledged=false, now = Date.now() } = {}) {
   const row = await operation(env, userId, operationIdValue);
   if (typeof csrf !== "string" || csrf !== row.csrf) fail(403, "INVALID_CONFIRMATION", "Open the authenticated confirmation page before submitting.");
-  if (row.status === "confirmed") return { status: "confirmed", duplicate: true };
+  if (row.status === "confirmed") {if(JSON.parse(row.request).input.kind==='sale')fail(409,'CONFIRMATION_REPLAYED','This sale is already confirmed. Read get_cash_operation; do not submit approval again.');return { status: "confirmed", duplicate: true };}
   if (row.status !== "pending" || row.expires_at <= now) fail(409, "CONFIRMATION_EXPIRED", "This proposal expired or was cancelled. Prepare a new request and review it again.");
   const timestamp = new Date(now).toISOString();
   if (cancel) {
@@ -119,11 +121,14 @@ export async function confirmCashOperation(env, userId, operationIdValue, csrf, 
   if (!record.book || record.revision !== row.expected_revision) fail(409, "PORTFOLIO_CHANGED", "The portfolio changed after this proposal was prepared. No cash was added. Prepare a new request with a new idempotency key and review it again.");
   const isReversal = proposal.input.kind === "reversal";
   const isPurchase = proposal.input.kind === "purchase";
+  const isSale=proposal.input.kind==='sale';
+  if(isSale&&saleAcknowledged!==true)fail(400,'SALE_REVIEW_REQUIRED','Review sale quantity, EUR basis, realized result and cash treatment; confirm it is not already recorded.');
+  if(isSale)validateSaleForBook(proposal.input,record.book,now);
   if (isPurchase && purchaseAcknowledged !== true) fail(400, "PURCHASE_REVIEW_REQUIRED", "Review the cash treatment and confirm the purchase is not already included in your holdings/history.");
   if (isPurchase) validatePurchaseForBook(proposal.input, record.book, now);
   if (proposal.baseCurrency !== record.book.settings.baseCurrency) fail(409, "PORTFOLIO_CHANGED", "The reporting currency changed. Prepare a new proposal.");
   const cash = proposal.settlement ?? (proposal.currency === proposal.baseCurrency ? proposal.amount : cashAmount(settledAmount, proposal.baseCurrency));
-  const entry = isPurchase ? purchaseEntry(proposal.input, `mcp-purchase-${row.id}`) : { id: `mcp-cash-${row.id}`, type: isReversal ? "withdrawal" : "deposit", date: proposal.date, currency: proposal.currency,
+  const entry = isSale?saleEntry(proposal.input,`mcp-sale-${row.id}`):isPurchase ? purchaseEntry(proposal.input, `mcp-purchase-${row.id}`) : { id: `mcp-cash-${row.id}`, type: isReversal ? "withdrawal" : "deposit", date: proposal.date, currency: proposal.currency,
     amount: proposal.amount, cashCurrency: proposal.baseCurrency, cashAmount: cash,
     note: isReversal ? `Reversal of MCP deposit operation ${row.reverses_id}` : `MCP deposit operation ${row.id}` };
   const book = validateCloudBook({ ...record.book, transactions: [...record.book.transactions, entry], updatedAt: timestamp }, now);
@@ -131,7 +136,7 @@ export async function confirmCashOperation(env, userId, operationIdValue, csrf, 
   if (new TextEncoder().encode(serialized).length > 1024 * 1024) fail(413, "BOOK_TOO_LARGE", "The portfolio exceeds the supported record size. No deposit was recorded.");
   const result = { transactionId: entry.id, portfolioRevision: record.revision + 1, baseCurrency: proposal.baseCurrency, cashAmount: cash,
     recordedCash: projectPortfolioBook(book).reportingCash.amount,
-    ...(isPurchase ? { cashMovement: proposal.purchasePreview.cashMovement, purchase: proposal.input } : {}) };
+    ...(isPurchase ? { cashMovement: proposal.purchasePreview.cashMovement, purchase: proposal.input } : {}),...(isSale?{cashMovement:proposal.salePreview.cashMovement,sale:proposal.input,realized:projectPortfolioBook(book).realizedSales.find(s=>s.transactionId===entry.id)}:{}) };
   let changed;
   try {
     changed = await env.DB.batch([
@@ -145,7 +150,7 @@ export async function confirmCashOperation(env, userId, operationIdValue, csrf, 
   } catch { fail(503, "CASH_WRITE_UNCONFIRMED", "The cash write was not confirmed. Check the operation receipt before retrying; do not use a new key yet."); }
   if (changed[0].meta.changes !== 1) {
     const current = await operation(env, userId, row.id);
-    if (current.status === "confirmed") return { status: "confirmed", duplicate: true };
+    if (current.status === "confirmed") {if(isSale)fail(409,'CONFIRMATION_REPLAYED','This sale is already confirmed. Read its operation receipt.');return { status: "confirmed", duplicate: true };}
     fail(409, "PORTFOLIO_CHANGED", "The portfolio or reversal status changed. Nothing was added; prepare a new proposal.");
   }
   return { status: "confirmed", result };

@@ -4,6 +4,7 @@ import { latestChanges } from "./development-changes.mjs";
 import { dataError, normalizeErrors } from "./data-errors.mjs";
 import { prepareCashOperation, cashOperationStatus } from "./cash-operations.mjs";
 import {prepareWatchlistOperation} from './watchlist-operations.mjs';
+import {saleSchema} from './stock-sale.mjs';
 
 const VERSION = "2026-07-28";
 const versions = [VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -17,6 +18,7 @@ const loadingOptions = { offset: { type: "integer", minimum: 0, maximum: 10000, 
 const tool = (name, title, description, inputSchema, openWorldHint = false) => ({ name, title, description, inputSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint } });
 const tools = [
+  {...tool('record_stock_sale','Prepare recorded stock sale','Record an already executed stock/ETF sale, never execute a trade. Requires exact native gross/net proceeds, fees, EUR settlement, timezone execution time and cash_treatment credit or already_recorded. Uses existing weighted-average cost basis; insufficient shares, missing basis and ambiguous history are rejected. Returns a 15-minute browser review link. Only the USER may confirm; never submit approval forms for them. Reuse idempotency_key for retries. get_cash_operation reads status and audit.',saleSchema),annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
   tool('list_watchlists','List saved watchlists','Read the saved cloud watchlist and explicit identity. The current app has one primary list; never guess or replace lists.',objectSchema({})),
   ...['add','remove'].map(action=>({...tool(action+'_watchlist_ticker','Prepare watchlist '+action,'Prepare one exact ticker '+action+' for an explicit watchlist_id. Requires owner authentication and idempotency_key. Returns a short-lived website review URL; only the USER may confirm. Never confirm for them. Other records are preserved.',{...objectSchema({watchlist_id:{type:'string',enum:['primary']},ticker:{type:'string'},idempotency_key:{type:'string',minLength:8,maxLength:80}}),required:['watchlist_id','ticker','idempotency_key']}),annotations:{readOnlyHint:false,destructiveHint:action==='remove',idempotentHint:true,openWorldHint:false}})),
   tool('screen_stocks','Screen cached stocks','Read deterministic filtered stock analysis in bounded cache-only batches. Universe is portfolio, watchlists, tracked, explicit or cache; never the entire market. Missing values fail numerical filters. Growth/yields/volatility/coverage are fractions, scores are 0–100, liquidity is USD/day. Follow pagination.next using the same filters/sort; sorting applies within each evaluated batch.',screenSchema),
@@ -115,6 +117,7 @@ export function createMcpHandler({ data, now = Date.now }) {
         add_cash_deposit: () => prepareCashOperation(env, userId, sitesUserId(request), args, context),
         reverse_cash_deposit: () => prepareCashOperation(env, userId, sitesUserId(request), args, { ...context, reverse: true }),
         record_stock_purchase: () => prepareCashOperation(env, userId, sitesUserId(request), args, { ...context, purchase: true }),
+        record_stock_sale:()=>prepareCashOperation(env,userId,sitesUserId(request),args,{...context,sale:true}),
         get_cash_operation: () => cashOperationStatus(env, userId, args.operation_id, context.origin, context.now),
       })[definition.name]();
       const structuredContent = normalizeErrors({ ...value, checkedAt: new Date(context.now).toISOString(), readOnly: definition.annotations.readOnlyHint });

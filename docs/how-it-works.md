@@ -8,6 +8,8 @@ Portfolio insights use the same JavaScript calculations as Portfolio and Reports
 
 Research, screening and confirmed watchlist tools are documented with input/output examples and limitations in [MCP research and bookkeeping](mcp-research-and-bookkeeping.md). Read-only data adapters remain separate from intentional proposal/confirmation writes; the latter reuse existing owner authentication, revision checks and transactional audit storage.
 
+`record_stock_sale` records an already-executed sale through the same browser review flow. It requires exact gross/net native proceeds, fees, EUR settlement and explicit credit/already-recorded cash treatment. The shared ledger disposes weighted-average native/EUR costs and exposes realized gains; historical chronology, remaining basis, cash and reports remain consistent. No brokerage orders are executed. See the linked tool guide for schemas, review requirements and conservative history/basis rejections.
+
 ### Confirmed cash bookkeeping
 
 `record_stock_purchase` uses the same authenticated proposal, browser-confirmation, atomic D1 audit and idempotency pipeline. It records a purchase already executed elsewhere; it never submits an order. Required inputs are `ticker`, `quantity`, `executed_at` (ISO date/time with Z or UTC offset), `currency`, `price_per_share`, `fees`, `total_native_cost` (all-in native amount), `eur_cost_basis` (exact all-in EUR amount), explicit `cash_treatment` (`deduct` or `already_recorded`) and `idempotency_key`. The native total must reconcile with quantity × price plus native fees within minor-unit rounding. EUR purchases require matching native/EUR totals. Values are validated without relying on a live quote provider.

@@ -227,7 +227,8 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   async function analysis(env,userId,args) {
     analysisOptions(args);
     const [price,financial,fx]=await Promise.allSettled([market.loadHistory(args.ticker),financialSnapshot(args.ticker,env),market.loadExchangeRate?.()]);
-    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:fx.status==='fulfilled'?fx.value:null});
+    const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; other components are returned independently.',{ticker:args.ticker,retryable:true}));
+    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:fx.status==='fulfilled'?fx.value:null,errors});
   }
   async function screen(env,userId,args) {
     validateScreen(args);

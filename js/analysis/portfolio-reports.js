@@ -6,7 +6,7 @@ const finite = (number) => Number.isFinite(number) ? number : null;
 const dateValid = (value) => { const date = new Date(`${value}T00:00:00Z`); return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value; };
 export function transactionCash(entry, { movementOnly = false } = {}) {
   const sign = negative.has(entry.type) ? -1 : 1;
-  const native = entry.totalCost ?? entry.amount + (entry.type === "buy" ? entry.fee || 0 : entry.type === "sell" ? -(entry.fee || 0) : 0);
+  const native = entry.totalCost ?? entry.totalProceeds?? entry.amount + (entry.type === "buy" ? entry.fee || 0 : entry.type === "sell" ? -(entry.fee || 0) : 0);
   const currency = entry.cashCurrency || entry.currency;
   const amount = movementOnly && entry.cashAlreadyRecorded ? 0 : finite(sign * (entry.cashAmount ?? native));
   return { currency, amount, eurAmount: currency === "EUR" ? amount : null };

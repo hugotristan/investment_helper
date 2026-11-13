@@ -6,6 +6,8 @@ import {scoreSeries} from '../js/analysis/scoring-core.js';
 import {normalizeStockHistory} from '../js/data/stock-history.js';
 import {renderFundamentalRating} from '../js/features/fundamental-rating.js';
 import {createMcpHandler} from '../server/mcp.mjs';
+import {createMcpData} from '../server/mcp-data.mjs';
+import {ApiError} from '../server/request-body.mjs';
 export const NOW=Date.parse('2026-11-13T12:00Z');
 export function history(ticker='MSFT') {
  const prices=Array.from({length:400},(_,i)=>({date:new Date(NOW-(401-i)*86400000).toISOString(),close:100+i/10,high:102+i/10,low:98+i/10,volume:1e6}));
@@ -43,4 +45,8 @@ test('analysis requires owner authentication, validates options and bounds reque
  assert.equal((await handler(request(),env)).status,401);
  let result;for(let i=0;i<21;i++)result=await (await handler(request({'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.com'}),env)).json();
  assert.equal(result.result.structuredContent.errors[0].code,'RATE_LIMITED');
+});
+test('provider rate limits remain structured while independent financial results survive',async()=>{
+ const data=createMcpData({market:{loadHistory:async()=>{throw new ApiError(429,'PROVIDER_RATE_LIMITED','Yahoo returned HTTP 429.');}},assets:{'data/fundamentals.json':JSON.stringify({schemaVersion:1,generatedAt:'2026-11-12T12:00Z',...snapshot('MSFT')})},now:NOW,fetchImpl:async()=>{throw Error('synthetic provider outage');}});
+ const result=await data.analysis({},'workspace',{ticker:'MSFT'});assert(result.errors.some(e=>e.code==='PROVIDER_RATE_LIMITED'));assert.equal(result.fundamental.metrics.freeCashFlow.value,1.5e7);assert.equal(result.technical.score,null);
 });
