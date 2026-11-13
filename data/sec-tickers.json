@@ -3,6 +3,22 @@
   "verifiedAt": "2026-10-08T09:21:50Z",
   "sourceUrl": "https://www.sec.gov/files/company_tickers.json",
   "companyTickers": {
+    "VICR": {
+      "cik_str": 751978,
+      "ticker": "VICR",
+      "title": "VICOR CORP",
+      "mappingSource": "SEC filing issuer lookup hint; classification requires fresh submissions identity verification",
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/751978/000119312526431231/vicr-20260930.htm",
+      "lookupSourceDate": "2026-11-13"
+    },
+    "TTWO": {
+      "cik_str": 946581,
+      "ticker": "TTWO",
+      "title": "TAKE TWO INTERACTIVE SOFTWARE INC",
+      "mappingSource": "SEC filing issuer lookup hint; classification requires fresh submissions identity verification",
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/946581/000195917326006663/0001959173-26-006663-index.htm",
+      "lookupSourceDate": "2026-11-13"
+    },
     "AAPL": {
       "cik_str": 320193,
       "ticker": "AAPL",

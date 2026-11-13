@@ -239,7 +239,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   }
   async function analysisBundle(env,ticker,{cacheOnly=false,universe}={}) {
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v3:'+ticker,async()=>{
+    const result=await persistent.get('analysis:v4:'+ticker,async()=>{
       universe ||= await publicUniverse(env,{refresh:!cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
@@ -251,13 +251,13 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
       const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
       const text=JSON.stringify(bundle),digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
-      bundle.schemaVersion=3;bundle.ticker=ticker;bundle.analysis.snapshotId=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+      bundle.schemaVersion=4;bundle.ticker=ticker;bundle.analysis.snapshotId=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
       bundle.financialSnapshot.analysis=bundle.analysis;
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===3&&b.ticker===ticker&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock()});
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===4&&b.ticker===ticker&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock()});
     return {...result.value,analysis:{...result.value.analysis,analysisSnapshotStale:result.stale}};
   }
   async function analysis(env,userId,args) {

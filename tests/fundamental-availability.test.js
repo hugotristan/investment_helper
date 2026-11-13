@@ -70,6 +70,16 @@ test('classification is independently persisted and reused after provider recons
  const provider=()=>createCompanyProvider({cache:createPersistentMarketCache(DB,{now:()=>time}),readAsset:async()=>null,now:()=>time,fetchImpl:async url=>{calls++;time+=1000;return Response.json(String(url).includes('company_tickers.json')?{0:{ticker:'VICR',cik_str:1000}}:{cik:1000,tickers:['VICR'],sic:'3679',sicDescription:'Synthetic components'});}});
  const first=await provider().classification('VICR');assert.equal(first.metadata.sic,'3679');const count=calls;const second=await provider().classification('VICR');assert.equal(calls,count);assert.deepEqual(second.metadata,first.metadata);
 });
+test('SEC index access denial does not suppress permitted submissions; SEC 429 still blocks both hosts',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW,indexCalls=0,submissionCalls=0;
+ const assets={'data/sec-tickers.json':{schemaVersion:1,companyTickers:{MSFT:{ticker:'MSFT',cik_str:1000}}}};
+ const provider=createCompanyProvider({cache:createPersistentMarketCache(DB,{now:()=>time}),readAsset:async name=>assets[name]||null,DB,now:()=>time,fetchImpl:async url=>{time+=1000;if(String(url).includes('company_tickers.json')){indexCalls++;return new Response('',{status:403});}submissionCalls++;return Response.json({cik:1000,tickers:['MSFT'],sic:'7372',sicDescription:'Synthetic software'});}});
+ assert.equal((await provider.classification('UNKNOWN')).metadata,null);
+ const result=await provider.classification('MSFT');assert.equal(result.metadata.sic,'7372');assert.equal(indexCalls,1);assert.equal(submissionCalls,1);
+ const DB2=createLocalDatabase();t.after(()=>DB2.close());let total=0;
+ const throttled=createCompanyProvider({cache:createPersistentMarketCache(DB2,{now:()=>time}),readAsset:async name=>assets[name]||null,DB:DB2,now:()=>time,fetchImpl:async()=>{total++;time+=1000;return new Response('',{status:429});}});
+ assert.equal((await throttled.classification('UNKNOWN')).metadata,null);assert.equal((await throttled.classification('MSFT')).metadata,null);assert.equal(total,1);
+});
 test('failed company accounts do not suppress independently verified classification',async()=>{
  const meta=metadata('VICR'),data=createMcpData({market:{loadHistory:async()=>history('VICR')},now:NOW,fetchImpl:offline,companyProvider:{identity:async()=>({type:'stock'}),company:offline,classification:async()=>({status:'verified',metadata:meta})}});
  const result=await data.analysis({},'owner',{ticker:'VICR'});assert.equal(result.identification.classification.sic,'3571');assert.equal(result.fundamental.score,null);assert(result.fundamental.errors.some(e=>e.code==='METRICS_UNAVAILABLE'));assert(!result.fundamental.errors.some(e=>e.code==='CLASSIFICATION_UNAVAILABLE'));

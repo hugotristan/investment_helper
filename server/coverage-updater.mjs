@@ -16,7 +16,7 @@ export async function coveragePlan(env,userId,data,companyProvider,{now=Date.now
     const fresh=async kind=>{const row=await env.DB.prepare('SELECT payload,expires_at FROM market_cache WHERE key = ?').bind(kind+':'+ticker).first();if(!row?.payload||row.expires_at<=now)return false;try{return kind!=="financial"||JSON.parse(row.payload).historyVersion===1;}catch{return false;}};
     const issuer=await env.DB.prepare('SELECT payload,retry_at,expires_at FROM market_cache WHERE key = ?').bind('issuer:'+ticker).first();let metadata;try{metadata=JSON.parse(issuer?.payload||'null');}catch{}
     const financial=await env.DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind('financial:'+ticker).first();let prior;try{prior=JSON.parse(financial?.payload||'null');}catch{}
-    tickers.push({ticker,type:info.type,needsPrice:!await fresh('history'),needsFinancial:info.type!=='ETF'&&!await fresh('financial'),needsClassification:info.type!=='ETF'&&(!verifiedClassification(metadata,{now})||issuer.expires_at<=now)&&!(issuer?.retry_at>now),cikHint:metadata?.cik||prior?.cik||null});
+    tickers.push({ticker,type:info.type,needsPrice:!await fresh('history'),needsFinancial:info.type!=='ETF'&&!await fresh('financial'),needsClassification:info.type!=='ETF'&&(!verifiedClassification(metadata,{now})||issuer.expires_at<=now)&&!(issuer?.retry_at>now),cikHint:metadata?.cik||prior?.cik||await companyProvider.issuerHint?.(ticker)||null});
   }
   return {revision,offset,nextOffset:offset+tickers.length<all.length?offset+tickers.length:null,tickers};
 }

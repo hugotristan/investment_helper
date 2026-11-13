@@ -65,13 +65,16 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
   let instruments, indexRequest, indexUntil=0;
   const queues = new Map(), starts = new Map(), cooldowns = new Map();
   async function providerJson(provider, url, limit = 12000000) {
+    const accessKey=provider==='SEC'?provider+':'+new URL(url).hostname:provider;
     const prior = queues.get(provider) || Promise.resolve();
     const work = prior.catch(() => {}).then(async () => {
-      if ((cooldowns.get(provider) || 0) > now()) throw new ApiError(503, 'PROVIDER_BACKOFF', `${provider} is in rate-limit backoff; retry later.`);
+      if ((cooldowns.get(provider) || 0) > now()||(cooldowns.get(accessKey)||0)>now()) throw new ApiError(503, 'PROVIDER_BACKOFF', `${provider} is in provider backoff; retry later.`);
       const delay = Math.max(0, 600 - (now() - (starts.get(provider) || 0)));
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       // Coordinate the rate gate across isolates as well as this request queue.
       if (DB) {
+        const blocked=await DB.prepare('SELECT lease_until FROM market_cache WHERE key = ?').bind('access:'+accessKey).first();
+        if(blocked?.lease_until>now())throw new ApiError(503,'PROVIDER_ACCESS_BACKOFF',`${provider} access is denied for this endpoint host; retained data keeps its original timestamp.`);
         const gate = await DB.prepare(`INSERT INTO market_cache (key, expires_at, retry_at, lease_until) VALUES (?, 0, 0, ?)
           ON CONFLICT(key) DO UPDATE SET lease_until = excluded.lease_until WHERE market_cache.lease_until <= ?`)
           .bind(`provider:${provider}`, now() + 600, now()).run();
@@ -85,8 +88,10 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
           if (r.status === 429 || r.status === 403) {
             const retry = Number(r.headers.get('retry-after'));
             const until = now() + Math.min(1800000, Math.max(60000, Number.isFinite(retry) ? retry * 1000 : 300000));
-            cooldowns.set(provider, until);
-            if (DB) await DB.prepare('UPDATE market_cache SET lease_until = ? WHERE key = ?').bind(until, `provider:${provider}`).run();
+            const blockedKey=r.status===429?provider:accessKey;
+            cooldowns.set(blockedKey,until);
+            if (DB) {if(r.status===429)await DB.prepare('UPDATE market_cache SET lease_until = ? WHERE key = ?').bind(until,`provider:${provider}`).run();
+              else await DB.prepare('INSERT INTO market_cache(key,expires_at,retry_at,lease_until) VALUES(?,0,0,?) ON CONFLICT(key) DO UPDATE SET lease_until=excluded.lease_until').bind('access:'+accessKey,until).run();}
           }
           throw new ApiError(503, 'PROVIDER_HTTP_ERROR', `${provider} returned HTTP ${r.status}${r.status === 403 ? ' (access denied)' : r.status === 429 ? ' (rate limited)' : ''}.`);
         }
@@ -149,9 +154,10 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
     try {
       const result=await cache.get('issuer:'+ticker,async()=>{
         if((await identity(ticker)).type==='ETF')throw new ApiError(400,'ETF_CLASSIFICATION_UNSUPPORTED','Company SIC classifications do not apply to ETF units.');
-        const index=await issuerIndex(),saved=await readAsset('data/sec-tickers.json').catch(()=>null);
-        const candidate=[...Object.values(index||{}),...Object.values(saved?.companyTickers||{})].find(row=>canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
-        const cik=String(candidate?.cik_str||hint?.cik||'').replace(/^0+/,'');
+        const saved=await readAsset('data/sec-tickers.json').catch(()=>null);
+        let candidate=Object.values(saved?.companyTickers||{}).find(row=>canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
+        if(!candidate&&!hint?.cik){const index=await issuerIndex();candidate=Object.values(index||{}).find(row=>canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));}
+        const cik=String(hint?.cik||candidate?.cik_str||'').replace(/^0+/,'');
         if(!/^\d{1,10}$/.test(cik))throw new ApiError(503,'ISSUER_MAPPING_UNAVAILABLE','No SEC issuer lookup hint is available for this exact listing; no CIK was guessed.');
         const raw=await providerJson('SEC','https://data.sec.gov/submissions/CIK'+cik.padStart(10,'0')+'.json');
         const metadata=normalizeIssuerClassification(raw,{ticker,cik,verifiedAt:new Date(now()).toISOString()});
@@ -161,7 +167,8 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
       return {status:result.stale?'retained':'verified',metadata:result.value,error:result.error||null};
     }catch(error){return {status:'unavailable',metadata:null,code:error instanceof ApiError?error.code:'CLASSIFICATION_PROVIDER_UNAVAILABLE',error:error instanceof ApiError?error.message:'Verified SEC classification is unavailable.'};}
   }
-  return { company, identity,classification };
+  async function issuerHint(ticker){const saved=await readAsset('data/sec-tickers.json').catch(()=>null);const row=Object.values(saved?.companyTickers||{}).find(r=>canonicalSecTicker(r.ticker)===canonicalSecTicker(ticker));const cik=String(row?.cik_str||'').replace(/^0+/,'');return /^\d{1,10}$/.test(cik)?cik:null;}
+  return { company, identity,classification,issuerHint };
 }
 
 export function persistentMarket(market, cache, now = Date.now) {
