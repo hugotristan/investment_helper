@@ -112,7 +112,7 @@ export function createMcpHandler({ data, now = Date.now }) {
         list_watchlists:()=>data.watchlists(env,userId),
         add_watchlist_ticker:()=>prepareWatchlistOperation(env,userId,sitesUserId(request),args,{...context,action:'add',validateTicker:data.validateTicker}),
         remove_watchlist_ticker:()=>prepareWatchlistOperation(env,userId,sitesUserId(request),args,{...context,action:'remove',validateTicker:data.validateTicker}),
-        get_stock_prices: () => data.prices(args.tickers, args), get_financial_metrics: () => data.metrics(args.tickers),
+        get_stock_prices: () => data.prices(args.tickers, args), get_financial_metrics: () => data.metrics(args.tickers,env),
         get_data_loading_status: () => data.status(env, userId, args.tickers, args),
         add_cash_deposit: () => prepareCashOperation(env, userId, sitesUserId(request), args, context),
         reverse_cash_deposit: () => prepareCashOperation(env, userId, sitesUserId(request), args, { ...context, reverse: true }),

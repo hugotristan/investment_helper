@@ -121,7 +121,7 @@ export function createApp(assets, options = {}) {
         }
         if (url.pathname.startsWith("/api/") || url.pathname === "/api") {
           const recognized = ["/api/session", "/api/portfolio", "/api/watchlist", "/api/market/history", "/api/exchange-rate", "/api/portfolio-fx", "/api/fund-holdings",
-            "/api/analyst", "/api/analyst/status", "/api/analyst/context", "/api/development-changes", "/api/loading-status", "/api/market/fundamentals"].includes(url.pathname);
+            "/api/analyst", "/api/analyst/status", "/api/analyst/context", "/api/development-changes", "/api/loading-status", "/api/market/fundamentals", "/api/stock-analysis", "/api/stock-screen"].includes(url.pathname);
           if (!recognized) return json({ error: "API route not found.", code: "NOT_FOUND" }, 404);
           const methods = ["/api/analyst", "/api/development-changes"].includes(url.pathname) ? ["POST"] : ["/api/portfolio", "/api/watchlist"].includes(url.pathname) ? ["GET", "PUT"] : ["GET"];
           const denied = methodAllowed(request, methods);
@@ -161,6 +161,17 @@ export function createApp(assets, options = {}) {
             return userJson({ code: "ANALYST_RETIRED", error: "Paid AI requests have been removed. Open Portfolio insights and copy a summary for ChatGPT." }, 410);
           }
           if (url.pathname === "/api/market/fundamentals") return userJson(await diagnostics.financialSnapshot(marketTicker(url.searchParams.get("ticker")),env));
+          if(url.pathname==='/api/stock-analysis') {
+            if([...url.searchParams.keys()].some(k=>!['ticker','view'].includes(k)||url.searchParams.getAll(k).length!==1)||url.searchParams.has('view')&&url.searchParams.get('view')!=='1')throw new ApiError(400,'INVALID_OPTIONS','Supply one ticker and optional view=1.');
+            const args={ticker:marketTicker(url.searchParams.get('ticker'))};
+            return userJson(normalizeErrors(await (url.searchParams.has('view')?diagnostics.analysisView(env,userId,args):diagnostics.analysis(env,userId,args))));
+          }
+          if(url.pathname==='/api/stock-screen') {
+            if([...url.searchParams.keys()].some(k=>k!=='tickers'||url.searchParams.getAll(k).length!==1))throw new ApiError(400,'INVALID_OPTIONS','Supply a comma-separated explicit ticker list.');
+            const tickers=(url.searchParams.get('tickers')||'').split(',').map(marketTicker);
+            if(!tickers.length||tickers.length>20||new Set(tickers).size!==tickers.length)throw new ApiError(400,'INVALID_OPTIONS','Supply 1–20 unique exact tickers.');
+            return userJson(normalizeErrors(await diagnostics.screen(env,userId,{universe:'explicit',tickers})));
+          }
           if (url.pathname === "/api/market/history") {
             if (url.searchParams.getAll("ticker").length !== 1 || [...url.searchParams.keys()].some((key) => key !== "ticker")) {
               throw new ApiError(400, "INVALID_TICKER", "Request one ticker without additional options.");

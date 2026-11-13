@@ -26,7 +26,7 @@ export function renderCategoryBars(categories = {}) {
 }
 
 export function renderDataConfidence(item,{financial=null,now=Date.now(),compact=false}={}) {
-  const data = assessDataConfidence(item,{financial,now});
+  const data = item.analysisConfidence||assessDataConfidence(item,{financial,now});
   const title = [data.meaning,...data.missing].join(' ');
   if (compact) return '<small class="data-confidence" title="'+escapeHtml(title)+'">Data Confidence: '+escapeHtml(data.label)+' · '+data.value+'/100'+(data.financials==='not_checked'?' · financials not checked':'')+'</small>';
   return '<section class="data-confidence-panel"><h3>Data Confidence · '+escapeHtml(data.label)+' · '+data.value+'/100</h3><p>'+escapeHtml(data.meaning)+'</p>'

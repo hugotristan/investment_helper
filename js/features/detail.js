@@ -7,7 +7,8 @@ import { validHistoryPoints } from "../analysis/data-quality.js";
 import { applyQuoteSnapshot, loadMarketContext, loadMarketSeries, loadQuoteSnapshots } from "../data/market.js";
 import { uniqueArticles } from "../data/news-helpers.js";
 import { loadNewsSources } from "../data/news.js";
-import { loadFundamentalsSnapshot } from "../data/fundamentals.js";
+import { loadFundamentalsSnapshot,loadStockAnalysisView } from "../data/fundamentals.js";
+import {usesCloudMarket} from '../data/cloud-mode.js';
 import { resolveTickerInput } from "../data/ticker-search.js";
 import { renderFundamentals } from "./fundamentals.js";
 import { formatNumber, formatPercent } from "../shared/format.js";
@@ -45,6 +46,10 @@ export async function runStockDetail() {
     els.detailOutput.innerHTML = `<div class="empty-state">Loading prices, company data, and matched articles for ${escapeHtml(parsed.ticker)}…</div>`;
 
     const contextTickers = unique([parsed.ticker, "SPY", "QQQ", "VTI"]);
+    if(usesCloudMarket()) {
+      const [view,news,marketContext]=await Promise.all([loadStockAnalysisView(parsed.ticker),loadNewsSources(contextTickers,{allowCache:false}),loadMarketContext()]);
+      await renderStockDetail(view.item,news,marketContext,{byTicker:new Map()},view);return;
+    }
     const [series, quotes, news, marketContext, fundamentals] = await Promise.all([
       loadMarketSeries(parsed.ticker),
       loadQuoteSnapshots([parsed.ticker]),

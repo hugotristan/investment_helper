@@ -10,8 +10,11 @@ import { mapBatch, retryTransient } from "../js/shared/batch.js";
 import { dataError } from "./data-errors.mjs";
 import {stockAnalysis,analysisOptions} from './stock-analysis.mjs';
 import {screenBatch,validateScreen} from './stock-screening.mjs';
-import {selectAnalysisPeers} from '../js/analysis/stock-analysis.js';
+import {peerSelection} from '../js/analysis/stock-analysis.js';
 import {normalizeExchangeRate} from '../js/data/exchange-rate.js';
+import {selectFinancialRecord} from '../js/analysis/financial-records.js';
+import {verifiedClassification} from '../js/analysis/issuer-classification.js';
+import {createPersistentMarketCache} from './market-coverage.mjs';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
@@ -21,8 +24,8 @@ const date = (value, now) => (typeof value === "string" || value instanceof Date
 const latest = (values) => values.filter(Boolean).sort().at(-1) ?? null;
 const oldest = (values) => values.filter(Boolean).sort()[0] ?? null;
 
-// This module has no storage write dependency. Portfolio quantities, notes and
-// balances never leave the Worker in requests to public market-data providers.
+// Research may populate public market/analysis caches, never financial records.
+// Portfolio quantities, notes and balances never leave the Worker for providers.
 export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url, init) => globalThis.fetch(url, init), companyProvider }) {
   const clock = () => typeof now === "function" ? now() : now;
   const readAsset = createMarketAssetReader(assets);
@@ -124,7 +127,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return aggregate(rows, "prices", "Successful price observation time, not the time of a fetch attempt. Quotes may be delayed; daily closes are labelled separately.");
   }
 
-  async function metrics(tickers) {
+  async function metrics(tickers,env) {
     const { snapshots:publishedSnapshots, refreshError } = await loadFundamentals();
     const snapshots = [...publishedSnapshots];
     const dynamic = { schemaVersion:1, generatedAt:new Date(clock()).toISOString(), byTicker:{} };
@@ -132,10 +135,8 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     if (companyProvider) await mapBatch([...new Set(tickers)], async ticker => {
       const info = await companyProvider.identity(ticker); identities.set(ticker, info);
       if (info.type === "ETF") return;
-      const fresh = snapshots.some(snapshot => snapshot.byTicker[ticker]?.available && clock()-Date.parse(snapshot.byTicker[ticker].retrievedAt) < 7*DAY);
-      if (!fresh) try { dynamic.byTicker[ticker] = await companyProvider.company(ticker); }
-      catch(error) { failures.set(ticker, failed("METRICS_UNAVAILABLE", error instanceof ApiError ? error.message : "Company financial retrieval failed.", {ticker,retryable:true})); }
     }, {concurrency:2});
+    await mapBatch(tickers,async ticker=>{try{const snapshot=await financialSnapshot(ticker,env);if(snapshot.byTicker[ticker])dynamic.byTicker[ticker]=snapshot.byTicker[ticker];if(snapshot.providerErrors?.length)failures.set(ticker,snapshot.providerErrors[0]);}catch(error){failures.set(ticker,failed('METRICS_UNAVAILABLE','Company financial retrieval failed.',{ticker,retryable:true}));}},{concurrency:2});
     if (Object.keys(dynamic.byTicker).length) snapshots.push(dynamic);
     const rows = tickers.map(ticker => {
       const candidates = snapshots.flatMap(snapshot => {
@@ -155,13 +156,13 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       const missingMetrics = FUNDAMENTAL_METRICS.filter(key => values[key] === null);
       if (missingMetrics.length === FUNDAMENTAL_METRICS.length) return { ticker, status: "unavailable", metrics: null,
         latestSuccessfulUpdateAt: null, errors: [failed("METRICS_UNAVAILABLE", "The record contains no usable financial metrics.")] };
-      const latestSnapshot = [...snapshots].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0];
-      const retained = !!refreshError || latestSnapshot.providerStatus === "unavailable"
-        || Array.isArray(latestSnapshot.failures) && latestSnapshot.failures.some(failure => failure.ticker === ticker);
+      const latestSnapshot = [...publishedSnapshots].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0];
+      const retained = !!refreshError || latestSnapshot?.providerStatus === "unavailable"
+        || Array.isArray(latestSnapshot?.failures) && latestSnapshot.failures.some(failure => failure.ticker === ticker);
       return { ticker, status: stale ? "stale" : missingMetrics.length ? "partial" : "available", companyName: String(record.companyName || ticker).slice(0, 200),
         currency: record.currency, periodEnd: record.periodEnd ?? null, source: record.provider || "Company financial snapshot",
-        latestSuccessfulUpdateAt: retrieved, lastUpdateAttemptAt: latest(snapshots.map(snapshot => date(snapshot.generatedAt, clock()))), retained: !!retained,
-        metrics: values, missingMetrics, metricSources: Object.fromEntries(FUNDAMENTAL_METRICS.map(key => [key,
+        latestSuccessfulUpdateAt: retrieved, lastUpdateAttemptAt: latest([...publishedSnapshots.map(snapshot => date(snapshot.generatedAt, clock())),...Object.values(dynamic.byTicker).map(row=>date(row.retrievedAt,clock()))]), retained: !!retained,
+        metrics: values, missingMetrics, sourceSnapshots:record.sourceSnapshots||[],metricSources: Object.fromEntries(FUNDAMENTAL_METRICS.map(key => [key,
           (Array.isArray(record.metricSources?.[key]) ? record.metricSources[key] : []).slice(0, 4).map(source => ({
             provider: source.provider ?? null, unit: source.unit ?? null, end: source.end ?? null, filed: source.filed ?? null,
             url: safeSourceUrl(source.url),
@@ -184,7 +185,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const checkPrices = component === "all" || component === "prices";
     const checkMetrics = component === "all" || component === "financialMetrics";
     const settled = await Promise.allSettled([checkPrices && tickers.length ? prices(tickers, { concurrency }) : null,
-      checkMetrics && tickers.length ? metrics(tickers) : null]);
+      checkMetrics && tickers.length ? metrics(tickers,env) : null]);
     const componentResult = result => result.status === "fulfilled" ? result.value : ({ status: "unavailable", latestSuccessfulUpdateAt: null,
       errors: [failed("DATA_UNAVAILABLE", "This data source could not be checked. Other sources were checked independently.", { retryable: true })] });
     const [priceData, financialData] = settled.map(componentResult);
@@ -217,44 +218,68 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       }),
       prices: priceData, financialMetrics: financialData, errors: [...p.errors, ...w.errors, ...(priceData?.errors || []), ...(financialData?.errors || [])] };
   }
-  async function financialSnapshot(ticker,env) {
-    const {snapshots} = await loadFundamentals();
-    let record = snapshots.map(snapshot => snapshot.byTicker[ticker]).filter(record => record?.available).sort((a,b) => String(b.retrievedAt).localeCompare(String(a.retrievedAt)))[0];
-    if (companyProvider && (!record || record.historyVersion !== 1 || clock()-Date.parse(record.retrievedAt) >= 7*DAY)) try { record = await companyProvider.company(ticker); } catch { /* Retain the validated published record. */ }
-    const peerMap = new Map(snapshots.flatMap(snapshot=>Object.values(snapshot.byTicker||{})).map(row=>[row.ticker,row]));
-    if (env?.DB) { const cached=await env.DB.prepare("SELECT payload FROM market_cache WHERE key LIKE ? AND payload IS NOT NULL LIMIT 250").bind("financial:%").all();
-      for(const row of cached.results)try{const company=JSON.parse(row.payload);if(company?.ticker&&company.available)peerMap.set(company.ticker,company);}catch{} }
-    return {schemaVersion:1, generatedAt:new Date(clock()).toISOString(), peers:await Promise.all(selectAnalysisPeers(record,[...peerMap.values()]).map(async row=>{
-      let quote=null,analysisMarket={};if(env?.DB)try{const saved=await env.DB.prepare("SELECT payload FROM market_cache WHERE key = ?").bind("history:"+row.ticker).first();const prices=JSON.parse(saved?.payload||"null");quote=prices?.quote||null;analysisMarket={splitsComplete:prices?.splitsComplete===true,splits:prices?.splits||[],splitHistoryFrom:prices?.prices?.[0]?.date};}catch{}return {...row,analysisQuote:quote,analysisMarket};})), byTicker:record ? {[ticker]:record} : {}, providerStatus:record?.available ? "available" : "unavailable"};
+  async function publicUniverse(env,{refresh=true}={}) {
+    const snapshots=refresh?(await loadFundamentals()).snapshots:[await readAsset('data/fundamentals.json').catch(()=>null),lastFundamentals].filter(validSnapshot);
+    const cache=new Map(),records=snapshots.flatMap(snapshot=>Object.values(snapshot.byTicker||{}));
+    if(env?.DB){const rows=await env.DB.prepare('SELECT key,payload FROM market_cache WHERE payload IS NOT NULL AND (key LIKE ? OR key LIKE ? OR key LIKE ?) ORDER BY key LIMIT 1500').bind('financial:%','history:%','issuer:%').all();for(const row of rows.results)try{const value=JSON.parse(row.payload);cache.set(row.key,value);if(row.key.startsWith('financial:'))records.push(value);}catch{}}
+    const byTicker=new Map();
+    for(const ticker of new Set(records.map(r=>r?.ticker).filter(Boolean))){const record=selectFinancialRecord(ticker,records,{now:clock()});if(!record)continue;const metadata=verifiedClassification(cache.get('issuer:'+ticker)||record.issuerMetadata,{now:clock()});byTicker.set(ticker,{...record,issuerMetadata:metadata||undefined});}
+    return {byTicker,cache};
+  }
+  async function financialSnapshot(ticker,env,{refresh=true,universe}={}) {
+    universe ||= await publicUniverse(env,{refresh});
+    let record=universe.byTicker.get(ticker);
+    const original=record,providerErrors=[];
+    if(refresh&&companyProvider&&(!record||record.historyOrigin==='legacy_source_reconstruction'||!record.annualHistory?.length||clock()-Date.parse(record.retrievedAt)>=7*DAY))try{const current=await companyProvider.company(ticker);record=selectFinancialRecord(ticker,[record,current].filter(Boolean),{now:clock()});}catch(error){providerErrors.push(failed('METRICS_UNAVAILABLE',error instanceof ApiError?error.message:'Company financial refresh failed; validated prior observations are retained.',{ticker,retryable:true}));}
+    if(refresh&&companyProvider?.classification){const result=await companyProvider.classification(ticker,{hint:record});if(record||result.metadata)record={...(record||{ticker,cik:result.metadata.cik,companyName:result.metadata.companyName,available:false,metrics:{},annualHistory:[]}),...(result.metadata?{issuerMetadata:result.metadata}:{}),classificationStatus:result};}
+    if(record)universe.byTicker.set(ticker,record);
+    const peerRows=[...universe.byTicker.values()].map(row=>{const prices=universe.cache.get('history:'+row.ticker);return {...row,analysisQuote:prices?.quote||null,analysisMarket:{splitsComplete:prices?.splitsComplete===true,splits:prices?.splits||[],splitHistoryFrom:prices?.prices?.[0]?.date}};});
+    const selection=peerSelection(record,peerRows,{now:clock()});
+    return {schemaVersion:1,generatedAt:new Date(clock()).toISOString(),peers:selection.peers,peerExclusions:selection.excluded,byTicker:record?{[ticker]:record}:{},providerErrors,providerStatus:record?.available?'available':'unavailable',retained:!!original&&record===original};
+  }
+  async function analysisBundle(env,ticker,{cacheOnly=false,universe}={}) {
+    const persistent=createPersistentMarketCache(env?.DB,{now:clock});
+    const result=await persistent.get('analysis:v3:'+ticker,async()=>{
+      universe ||= await publicUniverse(env,{refresh:!cacheOnly});
+      const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
+      const [price,financial,fx]=await Promise.allSettled([
+        cacheOnly?universe.cache.get('history:'+ticker)||embedded?.byTicker?.[ticker]:market.loadHistory(ticker),
+        financialSnapshot(ticker,env,{refresh:!cacheOnly,universe}),
+        cacheOnly?normalizeExchangeRate(lastAnalysisFx,{now:clock()})||await readAsset('data/exchange-rate.json').catch(()=>null):market.loadExchangeRate?.()
+      ]);
+      const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; usable components are retained.',{ticker,retryable:true}));
+      if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
+      const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
+      const text=JSON.stringify(bundle),digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+      bundle.schemaVersion=3;bundle.ticker=ticker;bundle.analysis.snapshotId=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+      bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
+      bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
+      bundle.financialSnapshot.analysis=bundle.analysis;
+      // Persist JSON types, never raw Date objects or isolate-specific wrappers.
+      return JSON.parse(JSON.stringify(bundle));
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===3&&b.ticker===ticker&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock()});
+    return {...result.value,analysis:{...result.value.analysis,analysisSnapshotStale:result.stale}};
   }
   async function analysis(env,userId,args) {
-    analysisOptions(args);
-    const [price,financial,fx]=await Promise.allSettled([market.loadHistory(args.ticker),financialSnapshot(args.ticker,env),market.loadExchangeRate?.()]);
-    const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; other components are returned independently.',{ticker:args.ticker,retryable:true}));
-    if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
-    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors});
+    analysisOptions(args);const bundle=await analysisBundle(env,args.ticker);
+    if(args.detail!=='summary')return bundle.analysis;
+    const {sourceFacts,peerObservations,financialFacts,...summary}=bundle.analysis;return summary;
   }
+  async function analysisView(env,userId,args){analysisOptions(args);const bundle=await analysisBundle(env,args.ticker);return {...bundle.financialSnapshot,analysis:bundle.analysis,item:bundle.item};}
   async function screen(env,userId,args) {
     validateScreen(args);
     const universe=args.universe??'tracked';
-    const rows=await env.DB.prepare('SELECT key,payload FROM market_cache WHERE payload IS NOT NULL AND (key LIKE ? OR key LIKE ?) ORDER BY key LIMIT 500').bind('history:%','financial:%').all();
-    const cache=new Map();for(const row of rows.results)try{cache.set(row.key,JSON.parse(row.payload));}catch{}
-    const embedded=await readAsset('data/fundamentals.json').catch(()=>null),embeddedPrices=await readAsset('data/prices.json').catch(()=>null);
-    const fxReference=normalizeExchangeRate(lastAnalysisFx,{now:clock()})||normalizeExchangeRate(await readAsset('data/exchange-rate.json').catch(()=>null),{now:clock()});
+    const source=await publicUniverse(env,{refresh:false}),cache=source.cache;
     let tickers;
     if(universe==='explicit')tickers=args.tickers;
     else if(universe==='cache')tickers=[...cache.keys()].filter(k=>k.startsWith('history:')).map(k=>k.slice(8)).sort();
     else {const [p,w]=await Promise.all([portfolio(env,userId),watchlists(env,userId)]);tickers=[...new Set([...(universe!=='watchlists'?p.holdings.map(h=>h.ticker).filter(Boolean):[]),...(universe!=='portfolio'?w.watchlists.flatMap(w=>w.tickers):[])])];}
-    const peers=new Map(Object.values(embedded?.byTicker||{}).map(r=>[r.ticker,r]));for(const [key,r]of cache)if(key.startsWith('financial:'))peers.set(r.ticker,r);
-    const peerRows=[...peers.values()].map(r=>{const h=cache.get('history:'+r.ticker);return {...r,analysisQuote:h?.quote,analysisMarket:{splits:h?.splits,splitsComplete:h?.splitsComplete,splitHistoryFrom:h?.prices?.[0]?.date}};});
     return screenBatch(tickers,args,async ticker=>{
-      const raw=cache.get('history:'+ticker)||embeddedPrices?.byTicker?.[ticker];
-      const record=cache.get('financial:'+ticker)||embedded?.byTicker?.[ticker];
-      return stockAnalysis(ticker,raw,{byTicker:record?{[ticker]:record}:{},peers:peerRows},{now:clock(),detail:'summary',fxReference});
+      return (await analysisBundle(env,ticker,{cacheOnly:true,universe:source})).analysis;
     },{now:clock()});
   }
   async function validateTicker(ticker) {const info=await companyProvider?.identity(ticker);return info?.ticker===ticker&&['stock','ETF'].includes(info.type);}
-  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis,screen,validateTicker };
+  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis,analysisView,screen,validateTicker };
 }
 
 function aggregate(rows, field, timestampMeaning) {

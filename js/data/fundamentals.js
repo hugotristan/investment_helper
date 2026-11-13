@@ -6,6 +6,10 @@ let cacheUntil = 0;
 // Read the published snapshot from this site's own base path. Browsers never
 // need to call SEC endpoints or supply a third-party API key.
 const tickerRequests = new Map();
+export async function loadStockAnalysisView(ticker) {
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+ try {const response=await fetch('/api/stock-analysis?ticker='+encodeURIComponent(ticker)+'&view=1',{credentials:'same-origin',cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Analysis could not be loaded.');const view=await response.json();if(!view.analysis?.snapshotId||!view.byTicker||view.item?.ticker!==ticker)throw new Error('Analysis snapshot is invalid.');return view;}finally{clearTimeout(timer);}
+}
 export function loadFundamentalsSnapshot(ticker) {
   if (ticker && usesCloudMarket()) {
     const saved = tickerRequests.get(ticker);

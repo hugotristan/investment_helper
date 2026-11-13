@@ -4,6 +4,7 @@ import { normalizeSecCompanyFacts } from '../js/analysis/fundamentals.js';
 import { normalizeYahooFinancials, YAHOO_ANNUAL_TYPES } from '../js/analysis/yahoo-fundamentals.js';
 import { broadFunds } from '../js/config/settings.js';
 import { VWCE_TICKERS } from '../js/data/vanguard-holdings.js';
+import {normalizeIssuerClassification,verifiedClassification,canonicalSecTicker} from '../js/analysis/issuer-classification.js';
 
 const DAY = 86400000;
 const pending = new WeakMap();
@@ -118,7 +119,7 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
     const result = await cache.get(`financial:${ticker}`, async () => {
       const failures = [];
       const index = await issuerIndex();
-      const issuer = Object.values(index || {}).find(row => row.ticker === ticker.replace(/\./g, '-'));
+      const issuer = Object.values(index || {}).find(row => canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
       if (issuer) {
         try {
           const cik = String(issuer.cik_str).replace(/^0+/, '');
@@ -126,7 +127,6 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
           if (String(facts.cik).replace(/^0+/, '') !== cik) throw new Error('Issuer mismatch');
           const record = normalizeSecCompanyFacts(facts, {ticker, cik, retrievedAt:new Date(now()).toISOString()});
           if (record.available) {
-            try {const metadata=await providerJson('SEC',`https://data.sec.gov/submissions/CIK${cik.padStart(10,'0')}.json`);if(String(metadata.cik).replace(/^0+/,'')===cik&&metadata.tickers?.includes(ticker)&&/^\d{4}$/.test(String(metadata.sic)))record.issuerMetadata={sic:String(metadata.sic),industry:metadata.sicDescription,source:'SEC submissions',verifiedAt:new Date(now()).toISOString()};} catch {}
             return {...record, provider:'SEC companyfacts'};
           }
           failures.push('SEC: no supported annual company facts.');
@@ -142,9 +142,26 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
       } catch(error) { failures.push(error instanceof ApiError ? error.message : 'Yahoo financials failed.'); }
       throw new ApiError(503,'METRICS_UNAVAILABLE',failures.join(' '));
     }, {ttl:7*DAY, background, validate:record => record?.ticker === ticker && record.available === true && record.historyVersion === 1 && Number.isFinite(Date.parse(record.retrievedAt)) && Date.parse(record.retrievedAt)<=now()});
-    return { ...info, ...result.value, stale:result.stale, refreshError:result.error };
+    const classificationResult=await classification(ticker,{hint:result.value});
+    return { ...info, ...result.value, ...(classificationResult.metadata?{issuerMetadata:classificationResult.metadata}:{}),classificationStatus:classificationResult,stale:result.stale, refreshError:result.error };
   }
-  return { company, identity };
+  async function classification(ticker,{hint}={}) {
+    try {
+      const result=await cache.get('issuer:'+ticker,async()=>{
+        if((await identity(ticker)).type==='ETF')throw new ApiError(400,'ETF_CLASSIFICATION_UNSUPPORTED','Company SIC classifications do not apply to ETF units.');
+        const index=await issuerIndex(),saved=await readAsset('data/sec-tickers.json').catch(()=>null);
+        const candidate=[...Object.values(index||{}),...Object.values(saved?.companyTickers||{})].find(row=>canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
+        const cik=String(candidate?.cik_str||hint?.cik||'').replace(/^0+/,'');
+        if(!/^\d{1,10}$/.test(cik))throw new ApiError(503,'ISSUER_MAPPING_UNAVAILABLE','No SEC issuer lookup hint is available for this exact listing; no CIK was guessed.');
+        const raw=await providerJson('SEC','https://data.sec.gov/submissions/CIK'+cik.padStart(10,'0')+'.json');
+        const metadata=normalizeIssuerClassification(raw,{ticker,cik,verifiedAt:new Date(now()).toISOString()});
+        if(!metadata)throw new ApiError(503,'ISSUER_IDENTITY_MISMATCH','SEC classification did not match the requested issuer and listing.');
+        return metadata;
+      },{ttl:30*DAY,validate:row=>!!verifiedClassification(row,{now:now()})&&canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker)});
+      return {status:result.stale?'retained':'verified',metadata:result.value,error:result.error||null};
+    }catch(error){return {status:'unavailable',metadata:null,code:error instanceof ApiError?error.code:'CLASSIFICATION_PROVIDER_UNAVAILABLE',error:error instanceof ApiError?error.message:'Verified SEC classification is unavailable.'};}
+  }
+  return { company, identity,classification };
 }
 
 export function persistentMarket(market, cache, now = Date.now) {

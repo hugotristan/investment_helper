@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {NOW,history,financial,snapshot} from './fixtures/stock-analysis.mjs';
+import {normalizeIssuerClassification} from '../js/analysis/issuer-classification.js';
+import {peerSelection,analyzeCompany} from '../js/analysis/stock-analysis.js';
+import {selectFinancialRecord,upgradeFinancialRecord} from '../js/analysis/financial-records.js';
+import {deriveFundamentals} from '../js/analysis/fundamental-rating.js';
+import {stockAnalysis} from '../server/stock-analysis.mjs';
+import {normalizeErrors} from '../server/data-errors.mjs';
+import {createMcpData} from '../server/mcp-data.mjs';
+import {createLocalDatabase} from '../server/local-database.mjs';
+import {createCompanyProvider,createPersistentMarketCache} from '../server/market-coverage.mjs';
+import {coveragePlan,acceptCoverageResults} from '../server/coverage-updater.mjs';
+import {renderFundamentalRating} from '../js/features/fundamental-rating.js';
+import {createApp} from '../server/worker.mjs';
+import {generatePasswordSecrets} from '../server/auth.mjs';
+const offline=async()=>{throw Error('synthetic provider failure');};
+const metadata=(ticker,cik='1000',sic='3571')=>normalizeIssuerClassification({cik,tickers:[ticker],sic,sicDescription:'Synthetic verified activity class'},{ticker,cik,verifiedAt:new Date(NOW).toISOString()});
+async function cacheRecord(DB,key,value,expires=NOW+300000){await DB.prepare('INSERT INTO market_cache(key,payload,succeeded_at,expires_at,retry_at,lease_until) VALUES(?,?,?,?,0,0)').bind(key,JSON.stringify(value),NOW,expires).run();}
+test('classification normalizes verified SEC identities for all requested tickers, suffix aliases and international issuers',()=>{
+ for(const [i,ticker]of ['MSFT','TTWO','VICR','NVDA','AAPL','FOREIGN'].entries()){const m=metadata(ticker,String(1000+i));assert.equal(m.taxonomy,'SEC SIC');assert.equal(m.verificationStatus,'verified');assert.match(m.sourceUrl,/data.sec.gov\/submissions/);}
+ assert(metadata('BRK.B','1067983'));assert(normalizeIssuerClassification({cik:1067983,tickers:['BRK-B'],sic:'6331'},{ticker:'BRK.B',cik:'1067983'}));
+ assert.equal(normalizeIssuerClassification({cik:2,tickers:['MSFT'],sic:'7372'},{ticker:'MSFT',cik:'1'}),null);
+ assert.equal(normalizeIssuerClassification({cik:2,tickers:['SAP'],sic:'7372'},{ticker:'SAP.DE',cik:'2'}),null);
+});
+test('peers require exact industry, deduplicate issuer identities and explain stale/missing/incomparable exclusions',()=>{
+ const subject={...financial(),cik:'1000',issuerMetadata:metadata('MSFT')};const peer=(ticker,cik,sic='3571')=>({...financial(ticker),cik,issuerMetadata:metadata(ticker,cik,sic)});
+ const rows=[peer('MATCH','2'),peer('ALIAS','2'),peer('OTHER','3','3572'),{...peer('STALE','4'),retrievedAt:'2026-01-01'}, {...peer('PERIOD','5'),periodEnd:'2023-12-31'}, {...peer('UNKNOWN','6'),issuerMetadata:null}];
+ const r=peerSelection(subject,rows,{now:NOW});assert.equal(r.peers.length,1);for(const code of ['DUPLICATE_ISSUER','DIFFERENT_SIC_INDUSTRY','METRICS_STALE','INCOMPARABLE_REPORTING_PERIOD','PEER_CLASSIFICATION_UNAVAILABLE'])assert(r.excluded.some(e=>e.reason===code));
+});
+test('legacy VICR source facts reconstruct actual annual observations without inferring prior values from growth',()=>{
+ const r={ticker:'VICR',available:true,provider:'Yahoo Finance',currency:'USD',periodEnd:'2025-12-31',retrievedAt:'2026-11-12T12:00:00Z',metrics:{revenue:120,revenueGrowth:.2,operatingCashFlow:20,capitalExpenditures:5,totalDebt:10},metricSources:{}};
+ const source=(tag,value,end='2025-12-31')=>({tag,value,end,start:null,periodType:'12M',provider:'Yahoo Finance',unit:'USD'});
+ r.metricSources={revenue:[source('annualTotalRevenue',120)],revenueGrowth:[source('annualTotalRevenue',120),source('annualTotalRevenue',100,'2024-12-31')],operatingCashFlow:[source('annualOperatingCashFlow',20)],capitalExpenditures:[source('annualCapitalExpenditure',-5)],totalDebt:[source('annualTotalDebt',10)]};
+ const upgraded=upgradeFinancialRecord(r),a=deriveFundamentals(upgraded,history('VICR'),{now:NOW});assert.equal(upgraded.annualHistory.length,2);assert(Math.abs(a.metrics.revenueGrowth.value-.2)<1e-10);assert.equal(a.values.debt,10);assert.equal(a.metrics.freeCashFlow.value,15);
+ delete r.metricSources.revenueGrowth;assert.equal(upgradeFinancialRecord(r).annualHistory.length,1);
+ r.metricSources.freeCashFlowGrowth=[source('annualFreeCashFlow',15),source('annualFreeCashFlow',10,'2024-12-31')];assert.equal(deriveFundamentals(upgradeFinancialRecord(r),history('VICR'),{now:NOW}).metrics.fcfGrowth.value,.5);
+});
+test('canonical selection preserves complementary validated observations and never accepts a future period/currency mix',()=>{
+ const full=financial(),partial={...financial(),retrievedAt:'2026-11-13T10:00:00Z',annualHistory:financial().annualHistory.map(r=>({...r,values:{revenue:r.values.revenue},sources:{revenue:r.sources.revenue}}))};
+ const chosen=selectFinancialRecord('MSFT',[partial,full],{now:NOW});assert.equal(chosen.annualHistory.at(-1).values.cash,2e7);assert.equal(chosen.retrievedAt,partial.retrievedAt);
+ assert.equal(selectFinancialRecord('MSFT',[{...full,periodEnd:'2027-12-31'}],{now:NOW}),null);
+ assert.equal(selectFinancialRecord('MSFT',[{...full,periodType:'3M',periodEnd:'2026-09-30'},full],{now:NOW}).periodEnd,'2025-12-31');
+ const conflict={...partial,annualHistory:partial.annualHistory.map(r=>({...r,values:{revenue:null},sources:{revenue:[]}}))};assert.equal(selectFinancialRecord('MSFT',[full,conflict],{now:NOW}).annualHistory.at(-1).values.revenue,null);
+ assert.equal(selectFinancialRecord('MSFT',[{...partial,currency:'EUR'},full],{now:NOW}).annualHistory.at(-1).values.cash,undefined);
+});
+test('credible complete fixtures receive scores without reducing the policy; absent cohorts remain unscored',()=>{
+ for(const ticker of ['VICR','TTWO','MSFT']){const s=snapshot(ticker),r=stockAnalysis(ticker,history(ticker,1600),s,{now:NOW});assert.equal(r.fundamental.score,50);assert.equal(r.fundamental.weights.valuation,30);assert.equal(r.fundamental.peerCount,6);assert.equal(r.fundamental.coverage,1);}
+ const s=snapshot('MSFT');s.peers=s.peers.slice(0,4);assert.equal(stockAnalysis('MSFT',history('MSFT',1600),s,{now:NOW}).fundamental.score,null);
+});
+test('timestamps are strings after nested MCP normalization, invalid Date becomes null',()=>{
+ const r=normalizeErrors({quoteTimestamp:new Date(NOW),nested:[{time:new Date('invalid')}],errors:[]});assert.equal(r.quoteTimestamp,new Date(NOW).toISOString());assert.equal(r.nested[0].time,null);
+ const a=normalizeErrors(stockAnalysis('MSFT',history('MSFT',1600),snapshot('MSFT'),{now:NOW}));assert.equal(typeof a.observation.quoteTimestamp,'string');assert.equal(typeof a.dataConfidence.quoteTimestamp,'string');
+});
+test('VICR TTWO MSFT analysis/screening/website share persistent snapshots despite independent public-cache refreshes',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());
+ const records={};for(const ticker of ['VICR','TTWO','MSFT']){records[ticker]=financial(ticker);await cacheRecord(DB,'history:'+ticker,history(ticker,1600));await cacheRecord(DB,'financial:'+ticker,records[ticker]);}
+ const data=createMcpData({market:{loadHistory:async ticker=>history(ticker,1600)},now:NOW,assets:{'data/fundamentals.json':JSON.stringify({schemaVersion:1,generatedAt:'2026-11-12T12:00:00Z',byTicker:records})},fetchImpl:offline});
+ for(const ticker of Object.keys(records)){
+  const single=await data.analysis({DB},'workspace',{ticker}),view=await data.analysisView({DB},'workspace',{ticker});
+  await DB.prepare('UPDATE market_cache SET payload=? WHERE key=?').bind(JSON.stringify({...records[ticker],annualHistory:[]}), 'financial:'+ticker).run();
+  const screen=await data.screen({DB},'workspace',{universe:'explicit',tickers:[ticker]}),row=screen.results[0];
+  assert.equal(row.snapshotId,single.snapshotId);assert.equal(row.fundamental.metricCoverage,single.fundamental.metricCoverage);assert.equal(row.dataConfidence.value,single.dataConfidence.value);assert.equal(row.technical.score,single.technical.score);assert.deepEqual(view.analysis,single);assert.match(renderFundamentalRating(view.item,view,{now:NOW}),new RegExp(single.fundamental.metricCoverage));
+ }
+ const restarted=createMcpData({market:{loadHistory:offline},now:NOW,fetchImpl:offline});assert.equal((await restarted.analysis({DB},'workspace',{ticker:'MSFT'})).snapshotId,(await data.analysis({DB},'workspace',{ticker:'MSFT'})).snapshotId);
+ assert.equal((await DB.prepare('SELECT COUNT(*) n FROM portfolio_books').first()).n,0);assert.equal((await DB.prepare('SELECT COUNT(*) n FROM watchlists').first()).n,0);
+});
+test('classification is independently persisted and reused after provider reconstruction',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW,calls=0;
+ const provider=()=>createCompanyProvider({cache:createPersistentMarketCache(DB,{now:()=>time}),readAsset:async()=>null,now:()=>time,fetchImpl:async url=>{calls++;time+=1000;return Response.json(String(url).includes('company_tickers.json')?{0:{ticker:'VICR',cik_str:1000}}:{cik:1000,tickers:['VICR'],sic:'3679',sicDescription:'Synthetic components'});}});
+ const first=await provider().classification('VICR');assert.equal(first.metadata.sic,'3679');const count=calls;const second=await provider().classification('VICR');assert.equal(calls,count);assert.deepEqual(second.metadata,first.metadata);
+});
+test('failed company accounts do not suppress independently verified classification',async()=>{
+ const meta=metadata('VICR'),data=createMcpData({market:{loadHistory:async()=>history('VICR')},now:NOW,fetchImpl:offline,companyProvider:{identity:async()=>({type:'stock'}),company:offline,classification:async()=>({status:'verified',metadata:meta})}});
+ const result=await data.analysis({},'owner',{ticker:'VICR'});assert.equal(result.identification.classification.sic,'3571');assert.equal(result.fundamental.score,null);assert(result.fundamental.errors.some(e=>e.code==='METRICS_UNAVAILABLE'));assert(!result.fundamental.errors.some(e=>e.code==='CLASSIFICATION_UNAVAILABLE'));
+});
+test('scheduled classification repairs run even with fresh financial statements and preserve them on failure',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());const env={DB},data={portfolio:async()=>({status:'available',revision:1,holdings:[{ticker:'VICR'}]}),watchlists:async()=>({status:'available',revision:1,watchlists:[]})},provider={identity:async ticker=>({ticker,type:'stock'})};
+ await cacheRecord(DB,'financial:VICR',financial('VICR'),NOW+7*86400000);await cacheRecord(DB,'history:VICR',history('VICR'),NOW+300000);
+ let plan=await coveragePlan(env,'owner',data,provider,{now:NOW});assert.equal(plan.tickers[0].needsFinancial,false);assert.equal(plan.tickers[0].needsClassification,true);
+ await acceptCoverageResults(env,'owner',{revision:plan.revision,offset:plan.offset,entries:[{ticker:'VICR',issuerMetadata:{source:'SEC submissions',cik:1000,tickers:['VICR'],sic:'3679',sicDescription:'Synthetic components'}}]},data,provider,{now:NOW});
+ plan=await coveragePlan(env,'owner',data,provider,{now:NOW});assert.equal(plan.tickers[0].needsClassification,false);assert.equal(JSON.parse((await DB.prepare('SELECT payload FROM market_cache WHERE key=?').bind('financial:VICR').first()).payload).periodEnd,'2025-12-31');
+});
+test('website and actual MCP dispatch return the same persisted analysis, valid timestamps and protected read-only endpoints',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());
+ await cacheRecord(DB,'financial:MSFT',financial());await cacheRecord(DB,'history:MSFT',history('MSFT',1600));await cacheRecord(DB,'issuer:MSFT',financial().issuerMetadata,NOW+30*86400000);
+ const env={DB,...await generatePasswordSecrets('synthetic-analysis-password'),INVESTMENT_MCP_OWNER_EMAIL:'owner@example.com'},app=createApp({}, {authMode:'password',now:NOW,fetchImpl:offline}),origin='https://investment.example';
+ assert.equal((await app.fetch(new Request(origin+'/api/stock-analysis?ticker=MSFT'),env)).status,401);
+ const login=await app.fetch(new Request(origin+'/login',{method:'POST',headers:{Origin:origin,'content-type':'application/x-www-form-urlencoded'},body:'password=synthetic-analysis-password'}),env),Cookie=login.headers.get('set-cookie').split(';')[0];
+ const read=async path=>{const response=await app.fetch(new Request(origin+path,{headers:{Cookie}}),env);assert.equal(response.status,200);return response.json();};
+ const single=await read('/api/stock-analysis?ticker=MSFT'),screen=await read('/api/stock-screen?tickers=MSFT'),view=await read('/api/stock-analysis?ticker=MSFT&view=1');
+ const mcp=await app.fetch(new Request(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json','oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.com'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'get_stock_analysis',arguments:{ticker:'MSFT'}}})}),env),value=(await mcp.json()).result.structuredContent;
+ assert.equal(single.snapshotId,value.snapshotId);assert.equal(view.analysis.snapshotId,value.snapshotId);assert.equal(screen.results[0].snapshotId,value.snapshotId);assert.equal(screen.results[0].dataConfidence.value,value.dataConfidence.value);assert.equal(value.observation.quoteTimestamp,'2026-11-12T21:00:00.000Z');
+ assert.equal((await app.fetch(new Request(origin+'/api/stock-screen?tickers=MSFT',{method:'POST',headers:{Cookie}}),env)).status,405);
+ assert.equal((await DB.prepare('SELECT COUNT(*) n FROM portfolio_books').first()).n,0);assert.equal((await DB.prepare('SELECT COUNT(*) n FROM watchlists').first()).n,0);
+});
