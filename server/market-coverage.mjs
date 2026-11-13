@@ -121,10 +121,11 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
   async function company(ticker, {background} = {}) {
     const info = await identity(ticker);
     if (info.type === 'ETF') return { ...info, unsupported:true };
+    const classificationResult=await classification(ticker);
     const result = await cache.get(`financial:${ticker}`, async () => {
       const failures = [];
-      const index = await issuerIndex();
-      const issuer = Object.values(index || {}).find(row => canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
+      const index = classificationResult.metadata?null:await issuerIndex();
+      const issuer = classificationResult.metadata?{cik_str:classificationResult.metadata.cik}:Object.values(index || {}).find(row => canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
       if (issuer) {
         try {
           const cik = String(issuer.cik_str).replace(/^0+/, '');
@@ -147,7 +148,6 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
       } catch(error) { failures.push(error instanceof ApiError ? error.message : 'Yahoo financials failed.'); }
       throw new ApiError(503,'METRICS_UNAVAILABLE',failures.join(' '));
     }, {ttl:7*DAY, background, validate:record => record?.ticker === ticker && record.available === true && record.historyVersion === 1 && Number.isFinite(Date.parse(record.retrievedAt)) && Date.parse(record.retrievedAt)<=now()});
-    const classificationResult=await classification(ticker,{hint:result.value});
     return { ...info, ...result.value, ...(classificationResult.metadata?{issuerMetadata:classificationResult.metadata}:{}),classificationStatus:classificationResult,stale:result.stale, refreshError:result.error };
   }
   async function classification(ticker,{hint}={}) {

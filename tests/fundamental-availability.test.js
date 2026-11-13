@@ -84,6 +84,12 @@ test('failed company accounts do not suppress independently verified classificat
  const meta=metadata('VICR'),data=createMcpData({market:{loadHistory:async()=>history('VICR')},now:NOW,fetchImpl:offline,companyProvider:{identity:async()=>({type:'stock'}),company:offline,classification:async()=>({status:'verified',metadata:meta})}});
  const result=await data.analysis({},'owner',{ticker:'VICR'});assert.equal(result.identification.classification.sic,'3571');assert.equal(result.fundamental.score,null);assert(result.fundamental.errors.some(e=>e.code==='METRICS_UNAVAILABLE'));assert(!result.fundamental.errors.some(e=>e.code==='CLASSIFICATION_UNAVAILABLE'));
 });
+test('known issuer classification precedes company refresh and avoids an unnecessary global index request',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW;const urls=[];
+ await cacheRecord(DB,'financial:MSFT',financial());
+ const provider=createCompanyProvider({cache:createPersistentMarketCache(DB,{now:()=>time}),readAsset:async name=>name==='data/sec-tickers.json'?{companyTickers:{MSFT:{ticker:'MSFT',cik_str:1000}}}:null,now:()=>time,fetchImpl:async url=>{urls.push(String(url));time+=1000;if(String(url).includes('company_tickers'))return new Response('',{status:429});return Response.json({cik:1000,tickers:['MSFT'],sic:'7372',sicDescription:'Synthetic software'});}});
+ const result=await provider.company('MSFT');assert.equal(result.issuerMetadata.sic,'7372');assert.equal(urls.length,1);assert.match(urls[0],/data.sec.gov\/submissions/);
+});
 test('scheduled classification repairs run even with fresh financial statements and preserve them on failure',async t=>{
  const DB=createLocalDatabase();t.after(()=>DB.close());const env={DB},data={portfolio:async()=>({status:'available',revision:1,holdings:[{ticker:'VICR'}]}),watchlists:async()=>({status:'available',revision:1,watchlists:[]})},provider={identity:async ticker=>({ticker,type:'stock'})};
  await cacheRecord(DB,'financial:VICR',financial('VICR'),NOW+7*86400000);await cacheRecord(DB,'history:VICR',history('VICR'),NOW+300000);
