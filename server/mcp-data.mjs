@@ -91,7 +91,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const record = await readCloudRecord(env, userId, "watchlist", clock());
     return { status: record.tickers === null ? "unavailable" : "available", revision: record.revision,
       latestSuccessfulUpdateAt: record.updatedAt, timestampMeaning: "Time the watchlist was successfully saved.",
-      watchlists: record.tickers === null ? [] : [{ name: "Watchlist", tickers: record.tickers }],
+      watchlists: record.tickers === null ? [] : [{ id:'primary',name: "Watchlist", tickers: record.tickers }],
       errors: record.tickers === null ? [failed("NO_WATCHLIST", "No cloud watchlist has been saved. Browser-local defaults are not a saved watchlist.")] : [] };
   }
 
@@ -247,7 +247,8 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       return stockAnalysis(ticker,raw,{byTicker:record?{[ticker]:record}:{},peers:peerRows},{now:clock(),detail:'summary'});
     },{now:clock()});
   }
-  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis,screen };
+  async function validateTicker(ticker) {const info=await companyProvider?.identity(ticker);return info?.ticker===ticker&&['stock','ETF'].includes(info.type);}
+  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis,screen,validateTicker };
 }
 
 function aggregate(rows, field, timestampMeaning) {

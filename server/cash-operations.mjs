@@ -26,13 +26,13 @@ async function operation(env, userId, operationIdValue) {
   if (!row) fail(404, "OPERATION_NOT_FOUND", "This cash operation is not available in your workspace.");
   return row;
 }
-function receipt(row, origin, now) {
+export function receipt(row, origin, now) {
   const status = row.status === "pending" && row.expires_at <= now ? "expired" : row.status;
   return { status: status === "pending" ? "confirmation_required" : status, operationId: row.id, proposal: JSON.parse(row.request),
     confirmationUrl: status === "pending" ? `${origin}/cash-operations/${row.id}` : null,
     expiresAt: new Date(row.expires_at).toISOString(), createdAt: row.created_at, confirmedAt: row.confirmed_at,
     result: row.result ? JSON.parse(row.result) : null,
-    message: status === "pending" ? "No cash transaction has been recorded. The user must open confirmationUrl, sign in if needed, review the exact proposal and click Confirm. Never confirm on the user's behalf."
+    message: status === "pending" ? "No portfolio or watchlist change has been recorded. The user must open confirmationUrl, sign in if needed, review the exact proposal and click Confirm. Never confirm on the user's behalf."
       : status === "confirmed" ? "This bookkeeping operation was recorded. Retrying this idempotency key does not create another transaction."
         : "No new transaction can be recorded from this proposal. Prepare a new request with a new idempotency key if needed." };
 }

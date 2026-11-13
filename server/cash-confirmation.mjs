@@ -1,6 +1,7 @@
 import { cashConfirmationView, confirmCashOperation } from "./cash-operations.mjs";
 import { ApiError, readBoundedText } from "./request-body.mjs";
 import { parseDecimalInput } from "../js/shared/decimal.js";
+import {confirmWatchlistOperation,watchlistReview} from './watchlist-operations.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 // Keep the same-origin Origin header on form POSTs. A no-referrer policy can
@@ -14,11 +15,14 @@ export async function cashConfirmation(request, env, userId, operationId, now) {
     const form = new URLSearchParams(await readBoundedText(request, 2048));
     if ([...form.keys()].some(key => !["csrf", "action", "cash_amount", "purchase_ack"].includes(key) || form.getAll(key).length !== 1)
       || !["confirm", "cancel"].includes(form.get("action"))) throw new ApiError(400, "INVALID_CONFIRMATION", "Use a supported confirmation action.");
-    await confirmCashOperation(env, userId, operationId, form.get("csrf"), { cancel: form.get("action") === "cancel", settledAmount: parseDecimalInput(form.get("cash_amount")), purchaseAcknowledged: form.get("purchase_ack") === "yes", now });
+    const operation=await cashConfirmationView(env,userId,operationId,now);
+    if(operation.proposal.input.kind==='watchlist') await confirmWatchlistOperation(env,userId,operationId,form.get('csrf'),{cancel:form.get('action')==='cancel',now});
+    else await confirmCashOperation(env, userId, operationId, form.get("csrf"), { cancel: form.get("action") === "cancel", settledAmount: parseDecimalInput(form.get("cash_amount")), purchaseAcknowledged: form.get("purchase_ack") === "yes", now });
     return new Response(null, { status: 303, headers: { "Cache-Control": "private, no-store", Location: `/cash-operations/${operationId}` } });
   }
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { ...privateHeaders, Allow: "GET, POST" } });
   const view = await cashConfirmationView(env, userId, operationId, now);
+  if(view.proposal.input.kind==='watchlist')return watchlistReview(view,escape,privateHeaders);
   const p = view.proposal, reversal = p.input.kind === "reversal", purchase = p.input.kind === "purchase", settlementNeeded = p.currency !== p.baseCurrency && p.settlement === null;
   return new Response(`<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Review cash entry · Investment Helper</title><link rel="icon" href="/favicon.svg"><style>
   *{box-sizing:border-box}body{margin:0;padding:24px;background:#dedfdd;color:#222823;font:16px/1.6 system-ui,sans-serif;min-height:100vh;display:grid;place-items:center}main{max-width:560px;width:100%;padding:32px;background:#eeefed;border:1px solid #bfc3be}h1{font-size:24px;line-height:1.3;margin:0 0 20px}dl{display:grid;grid-template-columns:1fr 1fr;gap:8px}dt{color:#50594f}dd{margin:0;text-align:right;overflow-wrap:anywhere}input,button{font:inherit;padding:12px;border:1px solid #9da79c;border-radius:0}input{width:100%;background:#f8f8f7}button{cursor:pointer;margin:16px 8px 0 0}button[value=confirm]{background:#234634;color:white}label{display:block;margin:20px 0 8px}.note{font-size:14px;color:#50594f}a{color:#234634}form{margin-top:24px}
