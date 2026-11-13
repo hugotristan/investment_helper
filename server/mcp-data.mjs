@@ -9,6 +9,7 @@ import { ApiError, readBoundedText } from "./request-body.mjs";
 import { mapBatch, retryTransient } from "../js/shared/batch.js";
 import { dataError } from "./data-errors.mjs";
 import {stockAnalysis,analysisOptions} from './stock-analysis.mjs';
+import {screenBatch,validateScreen} from './stock-screening.mjs';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
@@ -228,7 +229,25 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const [price,financial,fx]=await Promise.allSettled([market.loadHistory(args.ticker),financialSnapshot(args.ticker,env),market.loadExchangeRate?.()]);
     return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:fx.status==='fulfilled'?fx.value:null});
   }
-  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis };
+  async function screen(env,userId,args) {
+    validateScreen(args);
+    const universe=args.universe??'tracked';
+    const rows=await env.DB.prepare('SELECT key,payload FROM market_cache WHERE payload IS NOT NULL AND (key LIKE ? OR key LIKE ?) ORDER BY key LIMIT 500').bind('history:%','financial:%').all();
+    const cache=new Map();for(const row of rows.results)try{cache.set(row.key,JSON.parse(row.payload));}catch{}
+    const embedded=await readAsset('data/fundamentals.json').catch(()=>null),embeddedPrices=await readAsset('data/prices.json').catch(()=>null);
+    let tickers;
+    if(universe==='explicit')tickers=args.tickers;
+    else if(universe==='cache')tickers=[...cache.keys()].filter(k=>k.startsWith('history:')).map(k=>k.slice(8)).sort();
+    else {const [p,w]=await Promise.all([portfolio(env,userId),watchlists(env,userId)]);tickers=[...new Set([...(universe!=='watchlists'?p.holdings.map(h=>h.ticker).filter(Boolean):[]),...(universe!=='portfolio'?w.watchlists.flatMap(w=>w.tickers):[])])];}
+    const peers=new Map(Object.values(embedded?.byTicker||{}).map(r=>[r.ticker,r]));for(const [key,r]of cache)if(key.startsWith('financial:'))peers.set(r.ticker,r);
+    const peerRows=[...peers.values()].map(r=>{const h=cache.get('history:'+r.ticker);return {...r,analysisQuote:h?.quote,analysisMarket:{splits:h?.splits,splitsComplete:h?.splitsComplete,splitHistoryFrom:h?.prices?.[0]?.date}};});
+    return screenBatch(tickers,args,async ticker=>{
+      const raw=cache.get('history:'+ticker)||embeddedPrices?.byTicker?.[ticker];
+      const record=cache.get('financial:'+ticker)||embedded?.byTicker?.[ticker];
+      return stockAnalysis(ticker,raw,{byTicker:record?{[ticker]:record}:{},peers:peerRows},{now:clock(),detail:'summary'});
+    },{now:clock()});
+  }
+  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis,screen };
 }
 
 function aggregate(rows, field, timestampMeaning) {

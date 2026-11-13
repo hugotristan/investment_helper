@@ -66,7 +66,7 @@ test("MCP preserves six read-only tools and adds separately annotated cash tools
   assert(discovery.result.supportedVersions.includes("2026-07-28"));
   assert.deepEqual(discovery.result.capabilities, { tools: {} });
   const listed = await (await handler(rpc("tools/list", {}, { headers: {} }), env)).json();
-  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['get_stock_analysis',...names, "add_cash_deposit", "reverse_cash_deposit", "get_cash_operation", "record_stock_purchase"]);
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['screen_stocks','get_stock_analysis',...names, "add_cash_deposit", "reverse_cash_deposit", "get_cash_operation", "record_stock_purchase"]);
   for (const tool of listed.result.tools) {
     assert.equal(tool.annotations.readOnlyHint, !["add_cash_deposit", "reverse_cash_deposit", "record_stock_purchase"].includes(tool.name));
     assert.equal(tool.annotations.destructiveHint, false);
