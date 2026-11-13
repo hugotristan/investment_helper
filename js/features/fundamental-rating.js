@@ -1,13 +1,11 @@
-import {deriveFundamentals,rateFundamentals,FUNDAMENTAL_MODEL} from '../analysis/fundamental-rating.js';
+import {analyzeCompany} from '../analysis/stock-analysis.js';
 import {escapeHtml} from '../shared/text.js';
 const percentages=new Set(['fcfYield','roic','operatingMargin','fcfMargin','netMargin','revenueGrowth','revenueCagr','epsGrowth','epsCagr','fcfGrowth','dilution','consistency']);
 const display=(key,value)=>value===null?'Unavailable':percentages.has(key)?(value*100).toFixed(1)+'%':new Intl.NumberFormat(undefined,{maximumFractionDigits:2,notation:['cash','freeCashFlow'].includes(key)?'compact':'standard'}).format(value);
 export function renderFundamentalRating(item,snapshot,{now=Date.now()}={}){
  if(item.isFund||item.instrumentType==='ETF')return '<section class="fundamental-rating"><h3>Fundamental Score · Not applicable</h3><p>Company financial ratios do not rate ETF units. No company score is inferred from a fund price.</p></section>';
  const record=snapshot?.byTicker?.[item.ticker];
- const analysis=deriveFundamentals(record,item,{now});
- const peers=(snapshot?.peers||[]).map(row=>deriveFundamentals(row,{...row.analysisMarket,quote:row.analysisQuote,ticker:row.ticker},{now}));
- const rating=rateFundamentals(analysis,peers,{now});
+ const {facts:analysis,rating}=analyzeCompany(item,snapshot,{now});
  const observed=[];const v=analysis.values;
  if(Number.isFinite(v.cash)&&Number.isFinite(v.debt))observed.push('Reported cash '+display('cash',v.cash)+' '+(record?.currency||'')+'; debt '+display('cash',v.debt)+' '+(record?.currency||'')+'.');
  if(analysis.metrics.revenueGrowth.value!==null)observed.push('Annual revenue growth '+display('revenueGrowth',analysis.metrics.revenueGrowth.value)+'.');

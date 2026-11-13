@@ -8,6 +8,7 @@ import { createMarketAssetReader } from "./market-data.mjs";
 import { ApiError, readBoundedText } from "./request-body.mjs";
 import { mapBatch, retryTransient } from "../js/shared/batch.js";
 import { dataError } from "./data-errors.mjs";
+import {stockAnalysis,analysisOptions} from './stock-analysis.mjs';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
@@ -222,7 +223,12 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return {schemaVersion:1, generatedAt:new Date(clock()).toISOString(), peers:await Promise.all([...peerMap.values()].filter(row=>row.ticker!==ticker&&record?.issuerMetadata?.sic&&String(row.issuerMetadata?.sic).slice(0,2)===String(record.issuerMetadata.sic).slice(0,2)).slice(0,40).map(async row=>{
       let quote=null,analysisMarket={};if(env?.DB)try{const saved=await env.DB.prepare("SELECT payload FROM market_cache WHERE key = ?").bind("history:"+row.ticker).first();const prices=JSON.parse(saved?.payload||"null");quote=prices?.quote||null;analysisMarket={splitsComplete:prices?.splitsComplete===true,splits:prices?.splits||[],splitHistoryFrom:prices?.prices?.[0]?.date};}catch{}return {...row,analysisQuote:quote,analysisMarket};})), byTicker:record ? {[ticker]:record} : {}, providerStatus:record?.available ? "available" : "unavailable"};
   }
-  return { portfolio, watchlists, prices, metrics, status, financialSnapshot };
+  async function analysis(env,userId,args) {
+    analysisOptions(args);
+    const [price,financial,fx]=await Promise.allSettled([market.loadHistory(args.ticker),financialSnapshot(args.ticker,env),market.loadExchangeRate?.()]);
+    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:fx.status==='fulfilled'?fx.value:null});
+  }
+  return { portfolio, watchlists, prices, metrics, status, financialSnapshot,analysis };
 }
 
 function aggregate(rows, field, timestampMeaning) {

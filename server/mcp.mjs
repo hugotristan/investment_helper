@@ -16,6 +16,7 @@ const loadingOptions = { offset: { type: "integer", minimum: 0, maximum: 10000, 
 const tool = (name, title, description, inputSchema, openWorldHint = false) => ({ name, title, description, inputSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint } });
 const tools = [
+  tool('get_stock_analysis','Analyze a stock','Read independent Fundamental Score, Technical Score and Data Confidence using the website scoring functions. Includes annual metrics, peer coverage, weights, sources, timestamps and qualified assessment. Missing scores are explicit. News is unavailable unless present in the shared snapshot; scores match only for identical input observations.',{...objectSchema({ticker:{type:'string',pattern:'^[A-Z0-9][A-Z0-9.-]{0,19}$'},detail:{type:'string',enum:['summary','full'],default:'full'}}),required:['ticker']},true),
   tool("get_latest_changes", "Read recent development changes", "Retrieve the latest completed coding tasks: commit hash, summary, modified files, test results, known limitations and reported deployment status/time. Read-only persistent development history; never returns credentials or runtime settings.", objectSchema({ limit: { type: "integer", minimum: 1, maximum: 20, default: 1 } })),
   tool("get_portfolio_holdings", "Read portfolio holdings", "Retrieve all recorded positions, share quantities, native and actual EUR cost bases, and recorded cash. Values are not current market valuations; use get_stock_prices for dated prices. Does not expose transaction history or notes.", objectSchema({})),
   tool("get_watchlists", "Read watchlists", "Retrieve the saved cloud watchlist and its last successful save timestamp. Does not substitute browser-local defaults for missing saved data.", objectSchema({})),
@@ -53,6 +54,7 @@ async function workspace(request, env) {
 }
 
 export function createMcpHandler({ data, now = Date.now }) {
+  const analysisBudgets=new Map();
   return async function handleMcp(request, env) {
     if (request.method !== "POST") return reply({ error: dataError("METHOD_NOT_ALLOWED", "Use a JSON-RPC POST request to /mcp.") }, 405, { Allow: "POST" });
     const origin = request.headers.get("origin");
@@ -92,7 +94,14 @@ export function createMcpHandler({ data, now = Date.now }) {
     try {
       const userId = await workspace(request, env);
       const context = { origin: new URL(request.url).origin, now: typeof now === "function" ? now() : now };
+      if(input.params.name==='get_stock_analysis') {
+        const current=analysisBudgets.get(userId),bucket=Math.floor(context.now/60000);
+        const count=current?.bucket===bucket?current.count+1:1;
+        if(count>20) throw new ApiError(429,'RATE_LIMITED','Analysis is limited to twenty requests per minute per Worker; retry after the current minute. Provider limits also apply.');
+        analysisBudgets.set(userId,{bucket,count});
+      }
       const value = await ({ get_latest_changes: () => latestChanges(env, userId, args.limit ?? 1), get_portfolio_holdings: () => data.portfolio(env, userId), get_watchlists: () => data.watchlists(env, userId),
+        get_stock_analysis:()=>data.analysis(env,userId,args),
         get_stock_prices: () => data.prices(args.tickers, args), get_financial_metrics: () => data.metrics(args.tickers),
         get_data_loading_status: () => data.status(env, userId, args.tickers, args),
         add_cash_deposit: () => prepareCashOperation(env, userId, sitesUserId(request), args, context),
