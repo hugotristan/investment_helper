@@ -10,6 +10,7 @@ test('combined numerical filters use consistent fractions, SMA conditions and ma
  for(const key of ['max_ps','min_eps_growth','min_current_ratio'])assert(matchesScreen(r,{[key]:100},NOW).excludedMissing);
  r.fundamental.metrics.pe.value=null;assert(!matchesScreen(r,{max_pe:100},NOW).matches);
  r.dataConfidence.stale=true;assert(matchesScreen(r,{min_roic:0},NOW).excludedMissing);
+ r.observation.financialRetrievedAt='2027-01-01';assert(matchesScreen(r,{max_data_age_days:10},NOW).excludedMissing);
 });
 test('sorting, result pagination, missing exclusions, empty sets and independent failures are deterministic',async()=>{
  const tickers=['Z','B','A','FAIL'];const analyze=async t=>{if(t==='FAIL')throw Error('private');return row(t);};

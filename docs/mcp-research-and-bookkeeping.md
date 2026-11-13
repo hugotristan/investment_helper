@@ -10,6 +10,10 @@ Output: `identification`, independent `fundamental`, `technical`, `dataConfidenc
 
 The server calls the website's pure scoring functions, not a second model. Identical normalized history (last 400 bars), quote, financial snapshot, peers, FX, articles and analysis time produce identical scores. Browser-local saved-history deltas are not a rating input. MCP currently has no persistent news snapshot: no articles are assumed, and Data Confidence explicitly reports missing news. A browser with independently loaded articles can therefore show different evidence confidence. No missing observations are invented.
 
+The website, single-stock tool and screener use the same deterministic same-SIC peer selection, ordered by ticker and capped at forty candidates before the existing model's eligibility checks. Screening returns compact metric values, currencies, periods and source summaries rather than duplicating full annual provenance for every result; use get_stock_analysis for the complete financial breakdown.
+
+FX inputs are disclosed in observation.fxReference. Cache-only screening reuses the last validated analysis FX reference or the embedded reference if still recent. Missing/stale FX leaves non-USD turnover unavailable rather than inventing USD liquidity; this can produce a different available-input Technical Score from a browser with a newer FX reference.
+
 Queries reuse persistent market caches, request coalescing, provider pacing and annual-statement TTLs. One Worker additionally limits analysis to 20 requests/minute for the owner; this is not a globally durable quota. Source-specific limits still apply across isolates. Provider errors can leave partial analysis usable. No portfolio records are changed by research tools.
 
 ## Stage 2: screen_stocks

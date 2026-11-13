@@ -10,6 +10,8 @@ import { mapBatch, retryTransient } from "../js/shared/batch.js";
 import { dataError } from "./data-errors.mjs";
 import {stockAnalysis,analysisOptions} from './stock-analysis.mjs';
 import {screenBatch,validateScreen} from './stock-screening.mjs';
+import {selectAnalysisPeers} from '../js/analysis/stock-analysis.js';
+import {normalizeExchangeRate} from '../js/data/exchange-rate.js';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
@@ -26,6 +28,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   const readAsset = createMarketAssetReader(assets);
   let fundamentalsRequest, fundamentalsUntil = 0;
   let lastFundamentals = null;
+  let lastAnalysisFx=null;
 
   async function loadFundamentals() {
     if (fundamentalsRequest && clock() < fundamentalsUntil) return fundamentalsRequest;
@@ -221,14 +224,15 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const peerMap = new Map(snapshots.flatMap(snapshot=>Object.values(snapshot.byTicker||{})).map(row=>[row.ticker,row]));
     if (env?.DB) { const cached=await env.DB.prepare("SELECT payload FROM market_cache WHERE key LIKE ? AND payload IS NOT NULL LIMIT 250").bind("financial:%").all();
       for(const row of cached.results)try{const company=JSON.parse(row.payload);if(company?.ticker&&company.available)peerMap.set(company.ticker,company);}catch{} }
-    return {schemaVersion:1, generatedAt:new Date(clock()).toISOString(), peers:await Promise.all([...peerMap.values()].filter(row=>row.ticker!==ticker&&record?.issuerMetadata?.sic&&String(row.issuerMetadata?.sic).slice(0,2)===String(record.issuerMetadata.sic).slice(0,2)).slice(0,40).map(async row=>{
+    return {schemaVersion:1, generatedAt:new Date(clock()).toISOString(), peers:await Promise.all(selectAnalysisPeers(record,[...peerMap.values()]).map(async row=>{
       let quote=null,analysisMarket={};if(env?.DB)try{const saved=await env.DB.prepare("SELECT payload FROM market_cache WHERE key = ?").bind("history:"+row.ticker).first();const prices=JSON.parse(saved?.payload||"null");quote=prices?.quote||null;analysisMarket={splitsComplete:prices?.splitsComplete===true,splits:prices?.splits||[],splitHistoryFrom:prices?.prices?.[0]?.date};}catch{}return {...row,analysisQuote:quote,analysisMarket};})), byTicker:record ? {[ticker]:record} : {}, providerStatus:record?.available ? "available" : "unavailable"};
   }
   async function analysis(env,userId,args) {
     analysisOptions(args);
     const [price,financial,fx]=await Promise.allSettled([market.loadHistory(args.ticker),financialSnapshot(args.ticker,env),market.loadExchangeRate?.()]);
     const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; other components are returned independently.',{ticker:args.ticker,retryable:true}));
-    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:fx.status==='fulfilled'?fx.value:null,errors});
+    if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
+    return stockAnalysis(args.ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),detail:args.detail,fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors});
   }
   async function screen(env,userId,args) {
     validateScreen(args);
@@ -236,6 +240,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const rows=await env.DB.prepare('SELECT key,payload FROM market_cache WHERE payload IS NOT NULL AND (key LIKE ? OR key LIKE ?) ORDER BY key LIMIT 500').bind('history:%','financial:%').all();
     const cache=new Map();for(const row of rows.results)try{cache.set(row.key,JSON.parse(row.payload));}catch{}
     const embedded=await readAsset('data/fundamentals.json').catch(()=>null),embeddedPrices=await readAsset('data/prices.json').catch(()=>null);
+    const fxReference=normalizeExchangeRate(lastAnalysisFx,{now:clock()})||normalizeExchangeRate(await readAsset('data/exchange-rate.json').catch(()=>null),{now:clock()});
     let tickers;
     if(universe==='explicit')tickers=args.tickers;
     else if(universe==='cache')tickers=[...cache.keys()].filter(k=>k.startsWith('history:')).map(k=>k.slice(8)).sort();
@@ -245,7 +250,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return screenBatch(tickers,args,async ticker=>{
       const raw=cache.get('history:'+ticker)||embeddedPrices?.byTicker?.[ticker];
       const record=cache.get('financial:'+ticker)||embedded?.byTicker?.[ticker];
-      return stockAnalysis(ticker,raw,{byTicker:record?{[ticker]:record}:{},peers:peerRows},{now:clock(),detail:'summary'});
+      return stockAnalysis(ticker,raw,{byTicker:record?{[ticker]:record}:{},peers:peerRows},{now:clock(),detail:'summary',fxReference});
     },{now:clock()});
   }
   async function validateTicker(ticker) {const info=await companyProvider?.identity(ticker);return info?.ticker===ticker&&['stock','ETF'].includes(info.type);}

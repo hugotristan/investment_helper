@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stockAnalysis} from '../server/stock-analysis.mjs';
-import {analyzeCompany} from '../js/analysis/stock-analysis.js';
+import {analyzeCompany,selectAnalysisPeers} from '../js/analysis/stock-analysis.js';
 import {scoreSeries} from '../js/analysis/scoring-core.js';
 import {normalizeStockHistory} from '../js/data/stock-history.js';
 import {renderFundamentalRating} from '../js/features/fundamental-rating.js';
@@ -49,4 +49,9 @@ test('analysis requires owner authentication, validates options and bounds reque
 test('provider rate limits remain structured while independent financial results survive',async()=>{
  const data=createMcpData({market:{loadHistory:async()=>{throw new ApiError(429,'PROVIDER_RATE_LIMITED','Yahoo returned HTTP 429.');}},assets:{'data/fundamentals.json':JSON.stringify({schemaVersion:1,generatedAt:'2026-11-12T12:00Z',...snapshot('MSFT')})},now:NOW,fetchImpl:async()=>{throw Error('synthetic provider outage');}});
  const result=await data.analysis({},'workspace',{ticker:'MSFT'});assert(result.errors.some(e=>e.code==='PROVIDER_RATE_LIMITED'));assert.equal(result.fundamental.metrics.freeCashFlow.value,1.5e7);assert.equal(result.technical.score,null);
+});
+test('website, single-stock analysis and screening select the same deterministic bounded peer universe',()=>{
+ const record=financial('MSFT'),rows=Array.from({length:60},(_,i)=>financial('P'+String(i).padStart(2,'0')));
+ const first=selectAnalysisPeers(record,rows),second=selectAnalysisPeers(record,[...rows].reverse());assert.equal(first.length,40);assert.deepEqual(first,second);
+ const raw=history(),a=stockAnalysis('MSFT',raw,{byTicker:{MSFT:record},peers:rows},{now:NOW}),b=stockAnalysis('MSFT',raw,{byTicker:{MSFT:record},peers:first},{now:NOW});assert.deepEqual(a.fundamental,b.fundamental);
 });
