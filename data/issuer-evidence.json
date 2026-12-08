@@ -1,0 +1,25 @@
+{
+  "verifiedAt": "2026-12-08T00:00:00Z",
+  "issuers": [
+    {"ticker":"MSFT","cik":"789019","companyName":"Microsoft Corporation","exchange":"NASDAQ","country":"US","sic":"7372","accession":"0001193125-26-436133","extension":"html","document":"msft-20260930.htm","filed":"2026-10-29","shares":7426194552,"sharesAsOf":"2026-10-22"},
+    {"ticker":"TTWO","cik":"946581","companyName":"Take-Two Interactive Software, Inc.","exchange":"NASDAQ","country":"US","sic":"7372","accession":"0001628280-26-072254","document":"ttwo-20260930.htm","filed":"2026-11-09","shares":187213488,"sharesAsOf":"2026-10-26"},
+    {"ticker":"VICR","cik":"751978","companyName":"Vicor Corporation","exchange":"NASDAQ","country":"US","sic":"3679","accession":"0001193125-26-431231","document":"vicr-20260930.htm","filed":"2026-10-26","securityType":"multiple common share classes"},
+    {"ticker":"NVDA","cik":"1045810","companyName":"NVIDIA Corporation","exchange":"NASDAQ","country":"US","sic":"3674","accession":"0001045810-26-000075","document":"nvda-20260726.htm","filed":"2026-08-26","shares":24100000000,"sharesAsOf":"2026-08-21"},
+    {"ticker":"AAPL","cik":"320193","companyName":"Apple Inc.","exchange":"NASDAQ","country":"US","sic":"3571","accession":"0000320193-26-000026","extension":"html","document":"aapl-20260926.htm","filed":"2026-11-03","shares":14532182000,"sharesAsOf":"2026-10-23"},
+    {"ticker":"ORCL","cik":"1341439","companyName":"Oracle Corporation","exchange":"NYSE","country":"US","sic":"7372","accession":"0001193125-26-389274","document":"orcl-20260831.htm","filed":"2026-09-11","shares":3023736000,"sharesAsOf":"2026-09-07"},
+    {"ticker":"NOW","cik":"1373715","companyName":"ServiceNow, Inc.","exchange":"NYSE","country":"US","sic":"7372","accession":"0001373715-26-000096","document":"now-20260930.htm","filed":"2026-10-28","shares":1038000000,"sharesAsOf":"2026-09-30"},
+    {"ticker":"CRM","cik":"1108524","companyName":"Salesforce, Inc.","exchange":"NYSE","country":"US","sic":"7372","accession":"0001108524-26-000260","extension":"html","document":"crm-20261031.htm","filed":"2026-12-02","shares":796000000,"sharesAsOf":"2026-11-27"},
+    {"ticker":"SAP","cik":"1000184","companyName":"SAP SE","exchange":"NYSE","country":"DE","sic":"7372","accession":"0001104659-26-020058","extension":"html","document":"sap-20251231x20f.htm","filed":"2026-02-26","securityType":"ADR"},
+    {"ticker":"AMD","cik":"2488","companyName":"Advanced Micro Devices, Inc.","exchange":"NASDAQ","country":"US","sic":"3674","accession":"0000002488-26-000191","extension":"html","document":"amd-20260926.htm","filed":"2026-11-04","shares":1640087251,"sharesAsOf":"2026-10-28"},
+    {"ticker":"BOX","cik":"1372612","companyName":"Box, Inc.","exchange":"NYSE","country":"US","sic":"7372","accession":"0001193125-26-485187","document":"box-20261031.htm","filed":"2026-12-02"},
+    {"ticker":"EA","cik":"712515","companyName":"Electronic Arts Inc.","exchange":"NASDAQ","country":"US","sic":"7372","accession":"0001628280-26-051829","document":"ea-20260630.htm","filed":"2026-08-05"},
+    {"ticker":"OTEX","cik":"1002638","companyName":"Open Text Corporation","exchange":"NASDAQ","country":"CA","sic":"7373","accession":"0001002638-26-000068","document":"otex-20260630.htm","filed":"2026-08-06"}
+  ],
+  "comparisons": [
+    {"tickers":["MSFT","ORCL","NOW","SAP","CRM"],"activity":"Enterprise applications and cloud software","sourceUrl":"https://www.sec.gov/Archives/edgar/data/1373715/000137371526000041/now2025ars.pdf#page=25"},
+    {"tickers":["MSFT","ORCL","NOW","OTEX"],"activity":"Enterprise content and application software","sourceUrl":"https://www.sec.gov/Archives/edgar/data/1002638/000100263826000068/otex-20260630.htm"},
+    {"tickers":["MSFT","BOX"],"activity":"Enterprise content collaboration and file sharing","sourceUrl":"https://www.sec.gov/Archives/edgar/data/1372612/000119312526098466/box-20260131.htm"},
+    {"tickers":["NVDA","AMD"],"activity":"Accelerated computing processors","sourceUrl":"https://www.sec.gov/Archives/edgar/data/1045810/000104581026000038/a2026-annualxreportxwebxfi.pdf#page=97"},
+    {"tickers":["TTWO","EA"],"activity":"Video game development and publishing","sourceUrl":"https://www.sec.gov/Archives/edgar/data/946581/000162828026037434/ttwo-20260331.htm"}
+  ]
+}

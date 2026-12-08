@@ -5,6 +5,7 @@ import { normalizeYahooFinancials, YAHOO_ANNUAL_TYPES } from '../js/analysis/yah
 import { broadFunds } from '../js/config/settings.js';
 import { VWCE_TICKERS } from '../js/data/vanguard-holdings.js';
 import {normalizeIssuerClassification,verifiedClassification,canonicalSecTicker} from '../js/analysis/issuer-classification.js';
+import {readIssuerEvidence} from './issuer-evidence.mjs';
 
 const DAY = 86400000;
 const pending = new WeakMap();
@@ -87,7 +88,7 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
         if (!r.ok) {
           if (r.status === 429 || r.status === 403) {
             const retry = Number(r.headers.get('retry-after'));
-            const until = now() + Math.min(1800000, Math.max(60000, Number.isFinite(retry) ? retry * 1000 : 300000));
+            const until = now() + (provider === 'SEC' && r.status === 403 ? DAY : Math.min(1800000, Math.max(60000, Number.isFinite(retry) && retry > 0 ? retry * 1000 : 300000)));
             const blockedKey=r.status===429?provider:accessKey;
             cooldowns.set(blockedKey,until);
             if (DB) {if(r.status===429)await DB.prepare('UPDATE market_cache SET lease_until = ? WHERE key = ?').bind(until,`provider:${provider}`).run();
@@ -151,8 +152,10 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
     return { ...info, ...result.value, ...(classificationResult.metadata?{issuerMetadata:classificationResult.metadata}:{}),classificationStatus:classificationResult,stale:result.stale, refreshError:result.error };
   }
   async function classification(ticker,{hint}={}) {
+    const documented = (await issuerEvidence()).get(ticker);
     try {
       const result=await cache.get('issuer:'+ticker,async()=>{
+        if (documented) return documented;
         if((await identity(ticker)).type==='ETF')throw new ApiError(400,'ETF_CLASSIFICATION_UNSUPPORTED','Company SIC classifications do not apply to ETF units.');
         const saved=await readAsset('data/sec-tickers.json').catch(()=>null);
         let candidate=Object.values(saved?.companyTickers||{}).find(row=>canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker));
@@ -163,12 +166,16 @@ export function createCompanyProvider({ cache, readAsset, fetchImpl = (url, init
         const metadata=normalizeIssuerClassification(raw,{ticker,cik,verifiedAt:new Date(now()).toISOString()});
         if(!metadata)throw new ApiError(503,'ISSUER_IDENTITY_MISMATCH','SEC classification did not match the requested issuer and listing.');
         return metadata;
-      },{ttl:30*DAY,validate:row=>!!verifiedClassification(row,{now:now()})&&canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker)});
-      return {status:result.stale?'retained':'verified',metadata:result.value,error:result.error||null};
-    }catch(error){return {status:'unavailable',metadata:null,code:error instanceof ApiError?error.code:'CLASSIFICATION_PROVIDER_UNAVAILABLE',error:error instanceof ApiError?error.message:'Verified SEC classification is unavailable.'};}
+      },{ttl:30*DAY,validate:row=>!!verifiedClassification(row,{now:now()})&&canonicalSecTicker(row.ticker)===canonicalSecTicker(ticker),
+        isCurrent:row=>!documented||row.sourceUrl===documented.sourceUrl&&row.verifiedAt===documented.verifiedAt});
+      return {status:result.stale?'retained':'verified',metadata:documented||result.value,error:result.error||null};
+    }catch(error){return {status:documented?'verified':'unavailable',metadata:documented||null,code:error instanceof ApiError?error.code:'CLASSIFICATION_PROVIDER_UNAVAILABLE',error:error instanceof ApiError?error.message:'Verified SEC classification is unavailable.'};}
   }
   async function issuerHint(ticker){const saved=await readAsset('data/sec-tickers.json').catch(()=>null);const row=Object.values(saved?.companyTickers||{}).find(r=>canonicalSecTicker(r.ticker)===canonicalSecTicker(ticker));const cik=String(row?.cik_str||'').replace(/^0+/,'');return /^\d{1,10}$/.test(cik)?cik:null;}
-  return { company, identity,classification,issuerHint };
+  async function issuerEvidence() {
+    return readIssuerEvidence(await readAsset('data/issuer-evidence.json').catch(()=>null),now());
+  }
+  return { company, identity,classification,issuerHint,issuerEvidence };
 }
 
 export function persistentMarket(market, cache, now = Date.now) {

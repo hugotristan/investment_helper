@@ -14,14 +14,72 @@ import {coveragePlan,acceptCoverageResults} from '../server/coverage-updater.mjs
 import {renderFundamentalRating} from '../js/features/fundamental-rating.js';
 import {createApp} from '../server/worker.mjs';
 import {generatePasswordSecrets} from '../server/auth.mjs';
+import {readFile} from 'node:fs/promises';
+import {quoteWithMarketCap,readIssuerEvidence} from '../server/issuer-evidence.mjs';
 const offline=async()=>{throw Error('synthetic provider failure');};
 const metadata=(ticker,cik='1000',sic='3571')=>normalizeIssuerClassification({cik,tickers:[ticker],sic,sicDescription:'Synthetic verified activity class'},{ticker,cik,verifiedAt:new Date(NOW).toISOString()});
+const filingTime=Date.parse('2026-12-08T15:00:00Z');
+const catalog=JSON.parse(await readFile(new URL('../data/issuer-evidence.json',import.meta.url)));
 async function cacheRecord(DB,key,value,expires=NOW+300000){await DB.prepare('INSERT INTO market_cache(key,payload,succeeded_at,expires_at,retry_at,lease_until) VALUES(?,?,?,?,0,0)').bind(key,JSON.stringify(value),NOW,expires).run();}
 test('classification normalizes verified SEC identities for all requested tickers, suffix aliases and international issuers',()=>{
  for(const [i,ticker]of ['MSFT','TTWO','VICR','NVDA','AAPL','FOREIGN'].entries()){const m=metadata(ticker,String(1000+i));assert.equal(m.taxonomy,'SEC SIC');assert.equal(m.verificationStatus,'verified');assert.match(m.sourceUrl,/data.sec.gov\/submissions/);}
  assert(metadata('BRK.B','1067983'));assert(normalizeIssuerClassification({cik:1067983,tickers:['BRK-B'],sic:'6331'},{ticker:'BRK.B',cik:'1067983'}));
  assert.equal(normalizeIssuerClassification({cik:2,tickers:['MSFT'],sic:'7372'},{ticker:'MSFT',cik:'1'}),null);
  assert.equal(normalizeIssuerClassification({cik:2,tickers:['SAP'],sic:'7372'},{ticker:'SAP.DE',cik:'2'}),null);
+});
+test('public filing evidence validates exact listings, keeps the taxonomy and refuses unrelated same-SIC peers',()=>{
+ const entries=readIssuerEvidence(catalog,filingTime);
+ const row=ticker=>({...financial(ticker),cik:entries.get(ticker).cik,issuerMetadata:entries.get(ticker),retrievedAt:'2026-12-07T21:00:00Z'});
+ for(const [ticker,sic] of Object.entries({MSFT:'7372',TTWO:'7372',VICR:'3679',NVDA:'3674',AAPL:'3571'})){
+  assert.equal(entries.get(ticker).sic,sic);
+  assert.match(entries.get(ticker).sourceUrl,/^https:\/\/www.sec.gov\/Archives\/edgar\/data\//);
+ }
+ assert.equal(entries.get('SAP').securityType,'ADR');
+ assert.equal(entries.get('SAP').country,'DE');
+ assert.equal(entries.has('SAP.DE'),false);
+ assert.equal(readIssuerEvidence(catalog,NOW).size,0);
+ const selected=peerSelection(row('MSFT'),['TTWO','ORCL','SAP','OTEX','BOX'].map(row),{now:filingTime});
+ assert.deepEqual(selected.peers.map(r=>r.ticker),['BOX','ORCL','SAP']);
+ assert.deepEqual(selected.excluded,[{ticker:'OTEX',reason:'DIFFERENT_SIC_INDUSTRY'},{ticker:'TTWO',reason:'COMPARABLE_ACTIVITY_UNVERIFIED'}]);
+ assert.equal(new Set(entries.get('MSFT').comparableActivities.map(p=>p.ticker)).size,entries.get('MSFT').comparableActivities.length);
+ const submissions=normalizeIssuerClassification({cik:2,tickers:['A','B'],exchanges:['Nasdaq','NYSE'],sic:'7372',addresses:{business:{isForeignLocation:0}}},{ticker:'B',cik:'2'});
+ assert.equal(submissions.exchange,'NYSE');
+ assert.equal(submissions.country,'US');
+});
+test('market cap uses reported shares only when quote, exchange, currency, disclosure and split basis agree',()=>{
+ const entries=readIssuerEvidence(catalog,filingTime),subject=entries.get('MSFT');
+ const raw=history();
+ const series={...raw,quote:{...raw.quote,exchange:'NasdaqGS',marketCap:null,quoteTime:'2026-12-07T21:00:00Z'}};
+ const quote=quoteWithMarketCap(series,subject,filingTime);
+ assert.equal(quote.marketCap,series.quote.price*7426194552);
+ assert.equal(quote.marketCapEvidence.sourceUrl,subject.listingSourceUrl);
+ assert.equal(quote.marketCapEvidence.asOf,'2026-10-22');
+ for(const invalid of [{...series,quote:{...series.quote,currency:'EUR'}},{...series,quote:{...series.quote,exchange:'NYSE'}},
+  {...series,quote:{...series.quote,quoteTime:'2026-12-10'}},{...series,splitsComplete:false},
+  {...series,splits:[{date:'2026-11-30'}]},{...series,prices:[{date:'2026-12-01'}]}]){
+  assert.equal(quoteWithMarketCap(invalid,subject,filingTime).marketCap,null);
+ }
+ for(const ticker of ['SAP','VICR']) assert.equal(quoteWithMarketCap({...series,quote:{...series.quote,ticker}},entries.get(ticker),filingTime).marketCap,null);
+ assert.equal(quoteWithMarketCap({...series,quote:{...series.quote,marketCap:2}},subject,filingTime).marketCap,2);
+ const result=stockAnalysis('MSFT',series,{byTicker:{MSFT:{...financial(),cik:subject.cik,issuerMetadata:subject,retrievedAt:'2026-12-07'}},peers:[]},{now:filingTime});
+ assert.equal(result.fundamental.metrics.ps.value,quote.marketCap/1e8);
+ assert.equal(result.fundamental.metrics.fcfYield.value,1.5e7/quote.marketCap);
+ assert.equal(result.fundamental.score,null);
+});
+test('scheduled refresh covers verified candidates outside tracked tickers and persists their classification',async t=>{
+ const DB=createLocalDatabase(':memory:');t.after(()=>DB.close());
+ const env={DB};
+ const data={portfolio:async()=>({revision:1,holdings:[{ticker:'MSFT'}]}),watchlists:async()=>({revision:2,watchlists:[{tickers:['VICR']}]})};
+ const provider=createCompanyProvider({DB,cache:createPersistentMarketCache(DB,{now:()=>filingTime}),now:()=>filingTime,fetchImpl:offline,
+  readAsset:async name=>name==='data/issuer-evidence.json'?catalog:null});
+ const first=await coveragePlan(env,'owner',data,provider,{now:filingTime});
+ assert.deepEqual(first.tickers.map(row=>row.ticker),['MSFT','VICR']);
+ await acceptCoverageResults(env,'owner',{revision:first.revision,offset:first.offset,entries:first.tickers.map(({ticker})=>({ticker}))},data,provider,{now:filingTime});
+ const second=await coveragePlan(env,'owner',data,provider,{now:filingTime});
+ assert.deepEqual(second.tickers.map(row=>row.ticker),['AMD','BOX']);
+ assert.equal(second.tickers[1].needsFinancial,true);
+ const row=await DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind('issuer:BOX').first();
+ assert.equal(JSON.parse(row.payload).source,'SEC filing index');
 });
 test('peers require exact industry, deduplicate issuer identities and explain stale/missing/incomparable exclusions',()=>{
  const subject={...financial(),cik:'1000',issuerMetadata:metadata('MSFT')};const peer=(ticker,cik,sic='3571')=>({...financial(ticker),cik,issuerMetadata:metadata(ticker,cik,sic)});
@@ -86,7 +144,7 @@ test('new observations invalidate a shared snapshot before its TTL and an expire
  assert.equal(fresh.snapshotId,screen.results[0].snapshotId);
  assert.equal(fresh.observation.quoteTimestamp,raw.quote.quoteTime);
  time+=30*86400000;
- await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v6:MSFT').run();
+ await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v7:MSFT').run();
  const retained=await data.analysis({DB},'workspace',{ticker:'MSFT'});
  assert.equal(retained.analysisSnapshotStale,true);
  assert.equal(retained.technical.score,null);
