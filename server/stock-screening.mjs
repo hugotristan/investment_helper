@@ -32,7 +32,14 @@ export function matchesScreen(row,filters={},now=Date.now()) {
 export async function screenBatch(tickers,args,analyze,{now=Date.now()}={}) {
  validateScreen(args);const offset=args.offset??0,batchSize=args.batchSize??20,selected=tickers.slice(offset,offset+batchSize);
  const settled=await mapBatch(selected,analyze,{concurrency:2}),evaluated=[],unavailable=[];
- settled.forEach((r,i)=>{if(r.status==='fulfilled')evaluated.push({row:r.value,test:matchesScreen(r.value,args.filters,now)});else unavailable.push({ticker:selected[i],code:'ANALYSIS_UNAVAILABLE',message:'Cached analysis could not be evaluated.'});});
+ settled.forEach((r,i)=>{
+   if(r.status==='fulfilled')evaluated.push({row:r.value,test:matchesScreen(r.value,args.filters,now)});
+   else {
+     const error=r.reason;
+     unavailable.push({ticker:selected[i],code:error instanceof ApiError?error.code:'ANALYSIS_UNAVAILABLE',
+       message:error instanceof ApiError?error.message:'The analysis cache could not be read or refreshed for this ticker.'});
+   }
+ });
  const matches=evaluated.filter(v=>v.test.matches),sort=args.sort??'ticker',direction=args.direction==='desc'?-1:1;
  const sortValue=r=>sort==='ticker'?r.ticker:sort==='name'?r.identification.companyName:sort==='confidence'?r.dataConfidence.value:sort==='pe'?r.fundamental.metrics.pe?.value:r[sort].score;
  matches.sort((a,b)=>{const x=sortValue(a.row),y=sortValue(b.row);return x==null?(y==null?a.row.ticker.localeCompare(b.row.ticker):1):y==null?-1:(typeof x==='string'?x.localeCompare(y):x-y)*direction||a.row.ticker.localeCompare(b.row.ticker);});

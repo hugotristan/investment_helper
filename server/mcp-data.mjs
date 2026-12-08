@@ -15,6 +15,8 @@ import {normalizeExchangeRate} from '../js/data/exchange-rate.js';
 import {selectFinancialRecord} from '../js/analysis/financial-records.js';
 import {verifiedClassification} from '../js/analysis/issuer-classification.js';
 import {createPersistentMarketCache} from './market-coverage.mjs';
+import {FUNDAMENTAL_MODEL} from '../js/analysis/fundamental-rating.js';
+import {TECHNICAL_SCORE_VERSION} from '../js/analysis/technical-policy.js';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
@@ -23,6 +25,10 @@ const date = (value, now) => (typeof value === "string" || value instanceof Date
   ? new Date(value).toISOString() : null;
 const latest = (values) => values.filter(Boolean).sort().at(-1) ?? null;
 const oldest = (values) => values.filter(Boolean).sort()[0] ?? null;
+async function digestText(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+}
 
 // Research may populate public market/analysis caches, never financial records.
 // Portfolio quantities, notes and balances never leave the Worker for providers.
@@ -107,14 +113,15 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
         const loaded = await market.loadHistory(ticker);
         const history = normalizeStockHistory(loaded, ticker, { now: clock() });
         if (!history) throw new ApiError(503, "PRICES_UNAVAILABLE", "No recent validated daily history is available for this ticker.");
-        const stalePrice = loaded.stale || clock() - Date.parse(history.historyAsOf) > 7*DAY;
+        const observationStale = clock() - Date.parse(history.historyAsOf) > 7*DAY;
+        const stalePrice = loaded.stale || observationStale;
         const quote = history.quote && Date.parse(history.quote.quoteTime) >= Date.parse(history.historyAsOf) ? history.quote : null;
         const observed = quote ? date(quote.quoteTime, clock()) : history.historyAsOf;
         const identity = await companyProvider?.identity(ticker);
         return { ticker, companyName:identity?.companyName || ticker, instrumentType:history.instrumentType, status: stalePrice ? "stale" : "available", stale: !!stalePrice, quoteTimestamp: observed, price: quote?.price ?? history.prices.at(-1).close, currency: history.currency,
           priceType: quote ? "dated_quote" : "completed_daily_close", source: quote?.source ?? history.source,
           latestSuccessfulUpdateAt: date(loaded.lastSuccessfulFetchAt,clock()) || observed, dataAsOf: observed, historyAsOf: history.historyAsOf,
-          delayMinutes: quote?.delayMinutes ?? null, realtime: false, errors: stalePrice ? [failed("STALE_PRICE", loaded.refreshError || "The last validated observation is more than seven days old.",
+          delayMinutes: quote?.delayMinutes ?? null, realtime: false, observationStale, refreshFailed:loaded.stale===true, errors: stalePrice ? [failed("STALE_PRICE", observationStale ? "The last validated daily observation is more than seven days old." : "Returning the dated observation after a provider refresh failed.",
             { ticker, provider: quote?.source ?? history.source, retryable: true, lastSuccessfulQuoteAt: observed })] : [] };
       } catch (error) {
         return { ticker, status: "unavailable", price: null, currency: null, latestSuccessfulUpdateAt: null, dataAsOf: null,
@@ -238,8 +245,18 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return {schemaVersion:1,generatedAt:new Date(clock()).toISOString(),peers:selection.peers,peerExclusions:selection.excluded,byTicker:record?{[ticker]:record}:{},providerErrors,providerStatus:record?.available?'available':'unavailable',retained:!!original&&record===original};
   }
   async function analysisBundle(env,ticker,{cacheOnly=false,universe}={}) {
+    const revisions = async () => {
+      if (!env?.DB) return null;
+      // Read revision metadata only. Peer prices and fundamentals can change
+      // independently of the subject, so they also invalidate comparisons.
+      const {results}=await env.DB.prepare(`SELECT key,succeeded_at,expires_at,retry_at FROM market_cache
+        WHERE payload IS NOT NULL AND (key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%') ORDER BY key`).all();
+      return digestText(JSON.stringify(results));
+    };
+    const inputRevision = await revisions();
+    const versions = [FUNDAMENTAL_MODEL.version, TECHNICAL_SCORE_VERSION, 'data-confidence-v1'].join(':');
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v5:'+ticker,async()=>{
+    const result=await persistent.get('analysis:v6:'+ticker,async()=>{
       universe ||= await publicUniverse(env,{refresh:!cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
@@ -249,16 +266,28 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       ]);
       const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; usable components are retained.',{ticker,retryable:true}));
       if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
-      const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,financial.status==='fulfilled'?financial.value:null,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
-      const text=JSON.stringify(bundle),digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
-      bundle.schemaVersion=5;bundle.ticker=ticker;bundle.analysis.snapshotId=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+      const snapshot=financial.status==='fulfilled'?financial.value:null;
+      errors.push(...(snapshot?.providerErrors||[]));
+      const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
+      bundle.analysis.snapshotId=await digestText(JSON.stringify(bundle));
+      bundle.schemaVersion=6;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
-      bundle.financialSnapshot.analysis=bundle.analysis;
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===5&&b.ticker===ticker&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock()});
-    return {...result.value,analysis:{...result.value.analysis,analysisSnapshotStale:result.stale}};
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===6&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision});
+    const analysis={...result.value.analysis,analysisSnapshotStale:result.stale};
+    if(result.stale){
+      analysis.errors=[...analysis.errors,failed('ANALYSIS_SNAPSHOT_RETAINED',result.error||'A newer analysis is pending. This snapshot is historical.',{ticker,retryable:true})];
+    }
+    const historyTime=Date.parse(analysis.observation.completedHistoryAsOf);
+    if(result.stale || Number.isFinite(historyTime) && clock()-historyTime>7*DAY){
+      const reason='Current Technical Score is unavailable because the analysis or daily history is out of date.';
+      analysis.technical={...analysis.technical,historicalScore:analysis.technical.score,score:null,available:false,reason,indicators:{}};
+      const item={...result.value.item,score:null,dataQuality:{...result.value.item.dataQuality,eligible:false,reason}};
+      return {...result.value,item,analysis};
+    }
+    return {...result.value,analysis};
   }
   async function analysis(env,userId,args) {
     analysisOptions(args);const bundle=await analysisBundle(env,args.ticker);

@@ -42,6 +42,6 @@ test('provider rate limits remain structured while independent financial results
 });
 test('website, single-stock analysis and screening select the same deterministic bounded peer universe',()=>{
  const record=financial('MSFT'),rows=Array.from({length:60},(_,i)=>financial('P'+String(i).padStart(2,'0')));
- const first=selectAnalysisPeers(record,rows),second=selectAnalysisPeers(record,[...rows].reverse());assert.equal(first.length,40);assert.deepEqual(first,second);
+ const first=selectAnalysisPeers(record,rows,{now:NOW}),second=selectAnalysisPeers(record,[...rows].reverse(),{now:NOW});assert.equal(first.length,40);assert.deepEqual(first,second);
  const raw=history(),a=stockAnalysis('MSFT',raw,{byTicker:{MSFT:record},peers:rows},{now:NOW}),b=stockAnalysis('MSFT',raw,{byTicker:{MSFT:record},peers:first},{now:NOW});assert.equal(a.fundamental.score,b.fundamental.score);assert.deepEqual(a.fundamental.metrics,b.fundamental.metrics);assert.deepEqual(a.fundamental.comparisons,b.fundamental.comparisons);
 });

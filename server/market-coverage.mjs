@@ -12,12 +12,12 @@ const pending = new WeakMap();
 export function createPersistentMarketCache(DB, { now = Date.now } = {}) {
   const requests = DB && (pending.get(DB) || new Map());
   if (DB && !pending.has(DB)) pending.set(DB, requests);
-  async function get(key, loader, { ttl = 300000, background, validate = value => !!value } = {}) {
+  async function get(key, loader, { ttl = 300000, background, validate = value => !!value, isCurrent = () => true } = {}) {
     if (!DB) return { value: await loader(), stale: false };
     const row = await DB.prepare('SELECT * FROM market_cache WHERE key = ?').bind(key).first();
     let value;
     try { value = row?.payload && JSON.parse(row.payload); if (!validate(value)) value = null; } catch { value = null; }
-    if (value && row.expires_at > now()) return { value, stale: false, fetchedAt:row.succeeded_at };
+    if (value && row.expires_at > now() && isCurrent(value)) return { value, stale: false, fetchedAt:row.succeeded_at };
     const retained = error => {
       if (value) return { value, stale: true, fetchedAt:row?.succeeded_at, error: error || row?.error || 'Refresh is pending.' };
       throw new ApiError(503, 'PROVIDER_UNAVAILABLE', error || row?.error || 'A provider refresh is pending; retry shortly.');
@@ -49,7 +49,7 @@ export function createPersistentMarketCache(DB, { now = Date.now } = {}) {
             stale ? 'The latest provider refresh failed; retained dated data.' : null, key).run();
         return { value: next, stale, fetchedAt, error: stale ? 'The latest provider refresh failed; retained dated data.' : null };
       } catch (error) {
-        const message = error instanceof ApiError ? error.message : 'The provider refresh failed; no successful data was overwritten.';
+        const message = error instanceof ApiError ? error.message : 'The cache refresh could not be completed; the last successful observation was retained.';
         await DB.prepare('UPDATE market_cache SET retry_at = ?, lease_until = 0, error = ? WHERE key = ?').bind(now() + 60000, message, key).run();
         return retained(message);
       }

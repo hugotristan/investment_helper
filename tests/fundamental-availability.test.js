@@ -70,6 +70,29 @@ test('classification is independently persisted and reused after provider recons
  const provider=()=>createCompanyProvider({cache:createPersistentMarketCache(DB,{now:()=>time}),readAsset:async()=>null,now:()=>time,fetchImpl:async url=>{calls++;time+=1000;return Response.json(String(url).includes('company_tickers.json')?{0:{ticker:'VICR',cik_str:1000}}:{cik:1000,tickers:['VICR'],sic:'3679',sicDescription:'Synthetic components'});}});
  const first=await provider().classification('VICR');assert.equal(first.metadata.sic,'3679');const count=calls;const second=await provider().classification('VICR');assert.equal(calls,count);assert.deepEqual(second.metadata,first.metadata);
 });
+test('new observations invalidate a shared snapshot before its TTL and an expired retained score is historical',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW;
+ let raw=history('MSFT',400);
+ await cacheRecord(DB,'history:MSFT',raw);
+ const data=createMcpData({market:{loadHistory:async()=>raw},now:()=>time,fetchImpl:offline});
+ const first=await data.analysis({DB},'workspace',{ticker:'MSFT'});
+ assert(Number.isFinite(first.technical.score));
+ time+=1000;
+ raw={...raw,quote:{...raw.quote,quoteTime:'2026-11-13T11:00:00.000Z',price:142}};
+ await DB.prepare('UPDATE market_cache SET payload=?, succeeded_at=? WHERE key=?').bind(JSON.stringify(raw),time,'history:MSFT').run();
+ const screen=await data.screen({DB},'workspace',{universe:'explicit',tickers:['MSFT']});
+ const fresh=await data.analysis({DB},'workspace',{ticker:'MSFT'});
+ assert.notEqual(fresh.snapshotId,first.snapshotId);
+ assert.equal(fresh.snapshotId,screen.results[0].snapshotId);
+ assert.equal(fresh.observation.quoteTimestamp,raw.quote.quoteTime);
+ time+=30*86400000;
+ await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v6:MSFT').run();
+ const retained=await data.analysis({DB},'workspace',{ticker:'MSFT'});
+ assert.equal(retained.analysisSnapshotStale,true);
+ assert.equal(retained.technical.score,null);
+ assert.equal(retained.technical.historicalScore,fresh.technical.score);
+ assert.equal(retained.observation.quoteTimestamp,fresh.observation.quoteTimestamp);
+});
 test('SEC index access denial does not suppress permitted submissions; SEC 429 still blocks both hosts',async t=>{
  const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW,indexCalls=0,submissionCalls=0;
  const assets={'data/sec-tickers.json':{schemaVersion:1,companyTickers:{MSFT:{ticker:'MSFT',cik_str:1000}}}};
