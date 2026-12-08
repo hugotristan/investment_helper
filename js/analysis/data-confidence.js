@@ -40,7 +40,7 @@ export function assessDataConfidence(item, {financial = null, now = Date.now()} 
     const validRetrieval = Number.isFinite(retrievalAge) && retrievalAge >= 0;
     const periodFactor = !validPeriod ? 0 : periodAge <= 450*DAY ? 1 : .5;
     const refreshFactor = !validRetrieval ? 0 : retrievalAge < 10*DAY && !financial?.stale && !financial?.refreshError ? 1 : .5;
-    const source = ['SEC companyfacts','Yahoo Finance'].includes(financial?.provider) ? 1 : .5;
+    const source = ['SEC companyfacts','SEC annual filing','Yahoo Finance'].includes(financial?.provider) ? 1 : .5;
     add('Annual company financials',25,coverage*periodFactor*refreshFactor*source,
       !financial ? 'Company financials have not been checked for this view.' : !financial.available ? 'Company financial data is unavailable.'
         : !validPeriod ? 'The reporting period is missing, future-dated or over 550 days old.' : periodAge > 450*DAY ? 'The annual reporting period is over 450 days old.'

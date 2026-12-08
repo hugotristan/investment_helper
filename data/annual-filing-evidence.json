@@ -1,0 +1,50 @@
+{
+  "verifiedAt": "2026-12-08T00:00:00Z",
+  "issuers": {
+    "BOX": {
+      "cik": "1372612",
+      "currency": "USD",
+      "filings": [
+        {"form":"10-K","filed":"2026-03-09","reportEnd":"2026-01-31","accession":"000119312526098466","document":"box-20260131.htm"},
+        {"form":"10-K","filed":"2025-03-10","reportEnd":"2025-01-31","accession":"000095017025036261","document":"box-20250131.htm"}
+      ],
+      "years": [
+        {"end":"2026-01-31","filing":0,"values":{"revenue":1177253000,"operatingIncome":83189000,"netIncome":115383000,"pretaxIncome":98729000,"taxExpense":-16654000,"interestExpense":10698000,"depreciation":32908000,"operatingCashFlow":356450000,"capitalExpenditures":41248000,"dilutedEPS":0.58,"basicEPS":0.60,"dilutedShares":149155000,"cash":375130000,"currentAssets":891273000,"currentLiabilities":802667000,"debt":556144000,"equity":-299278000,"preferredStock":496376000,"minorityInterest":0}},
+        {"end":"2025-01-31","filing":0,"values":{"revenue":1090130000,"operatingIncome":79634000,"netIncome":244621000,"pretaxIncome":85160000,"taxExpense":-159461000,"interestExpense":6075000,"depreciation":22103000,"operatingCashFlow":332257000,"capitalExpenditures":30206000,"dilutedEPS":1.36,"basicEPS":1.40,"dilutedShares":148643000,"cash":624575000,"currentAssets":1097779000,"currentLiabilities":922076000,"equity":-296962000,"preferredStock":494238000,"minorityInterest":0}},
+        {"end":"2024-01-31","filing":0,"values":{"revenue":1037741000,"operatingIncome":50753000,"netIncome":129032000,"pretaxIncome":62586000,"taxExpense":-66446000,"interestExpense":3841000,"depreciation":51241000,"operatingCashFlow":318727000,"capitalExpenditures":21264000,"dilutedEPS":0.67,"basicEPS":0.69,"dilutedShares":148586000}},
+        {"end":"2023-01-31","filing":1,"values":{"revenue":990874000,"operatingIncome":36840000,"netIncome":26783000,"dilutedEPS":0.06,"basicEPS":0.06,"dilutedShares":150192000}}
+      ],
+      "notes":{"capitalExpenditures":"Purchases of property and equipment plus capitalized internal-use software.","debt":"Current and noncurrent carrying debt plus operating lease liabilities.","minorityInterest":"The consolidated accounts include wholly owned subsidiaries."}
+    },
+    "SAP": {
+      "cik": "1000184",
+      "currency": "EUR",
+      "filings": [
+        {"form":"20-F","filed":"2026-02-26","reportEnd":"2025-12-31","accession":"000110465926020058","document":"sap-20251231x20f.htm"},
+        {"form":"20-F","filed":"2025-02-27","reportEnd":"2024-12-31","accession":"000110465925017815","document":"sap-20241224x20f.htm"}
+      ],
+      "years": [
+        {"end":"2025-12-31","filing":0,"values":{"revenue":36800000000,"operatingIncome":9617000000,"netIncome":7161000000,"pretaxIncome":10270000000,"taxExpense":2944000000,"interestExpense":492000000,"depreciation":1311000000,"operatingCashFlow":9156000000,"capitalExpenditures":739000000,"dilutedEPS":6.10,"basicEPS":6.14,"dilutedShares":1175000000,"cash":8220000000,"currentAssets":20256000000,"currentLiabilities":17416000000,"debt":7476000000,"equity":44586000000,"preferredStock":0,"minorityInterest":488000000}},
+        {"end":"2024-12-31","filing":0,"values":{"revenue":34176000000,"operatingIncome":4665000000,"netIncome":3124000000,"pretaxIncome":4764000000,"taxExpense":1614000000,"interestExpense":545000000,"depreciation":1280000000,"operatingCashFlow":5207000000,"capitalExpenditures":797000000,"dilutedEPS":2.65,"basicEPS":2.68,"dilutedShares":1180000000,"cash":9609000000,"currentAssets":21401000000,"currentLiabilities":19082000000,"debt":10652000000,"equity":45438000000,"preferredStock":0,"minorityInterest":368000000}},
+        {"end":"2023-12-31","filing":0,"values":{"revenue":31207000000,"operatingIncome":5799000000,"netIncome":6139000000,"operatingCashFlow":6246000000,"capitalExpenditures":785000000,"dilutedEPS":5.20,"basicEPS":5.26,"dilutedShares":1180000000}},
+        {"end":"2022-12-31","filing":1,"values":{"revenue":29520000000,"dilutedEPS":1.94,"basicEPS":1.95,"dilutedShares":1175000000}}
+      ],
+      "notes":{"revenue":"Continuing operations as presented after the Qualtrics divestiture.","operatingCashFlow":"As presented in the 2025 statement with prior-period reclassification of interest paid and received.","debt":"Carrying amount of financial debt plus lease liabilities in note E.3.","preferredStock":"The share capital consists of ordinary shares only."}
+    },
+    "NOW": {
+      "cik": "1373715",
+      "currency": "USD",
+      "splitBasis":{"date":"2025-12-17","numerator":5,"denominator":1,"filing":0},
+      "filings": [
+        {"form":"10-K","filed":"2026-01-29","reportEnd":"2025-12-31","accession":"000137371526000007","document":"now-20251231.htm"},
+        {"form":"10-K","filed":"2025-01-30","reportEnd":"2024-12-31","accession":"000137371525000010","document":"now-20241231.htm"}
+      ],
+      "years": [
+        {"end":"2025-12-31","filing":0,"values":{"dilutedEPS":1.67,"dilutedShares":1046691000}},
+        {"end":"2024-12-31","filing":0,"values":{"dilutedEPS":1.37,"dilutedShares":1042113000}},
+        {"end":"2023-12-31","filing":0,"values":{"dilutedEPS":1.68,"dilutedShares":1027953000}},
+        {"end":"2022-12-31","filing":1,"preSplit":true,"values":{"dilutedEPS":1.60,"dilutedShares":203535000}}
+      ]
+    }
+  }
+}

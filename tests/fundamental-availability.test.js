@@ -145,7 +145,7 @@ test('new observations invalidate a shared snapshot before its TTL and an expire
  assert.equal(fresh.snapshotId,screen.results[0].snapshotId);
  assert.equal(fresh.observation.quoteTimestamp,raw.quote.quoteTime);
  time+=30*86400000;
- await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v9:MSFT').run();
+ await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v10:MSFT').run();
  const retained=await data.analysis({DB},'workspace',{ticker:'MSFT'});
  assert.equal(retained.analysisSnapshotStale,true);
  assert.equal(retained.technical.score,null);

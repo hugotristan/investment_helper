@@ -4,7 +4,7 @@ import {FUNDAMENTAL_MODEL} from '../js/analysis/fundamental-rating.js';
 import {normalizeStockHistory} from '../js/data/stock-history.js';
 import {ApiError} from './request-body.mjs';
 import {dataError} from './data-errors.mjs';
-import {quoteWithMarketCap} from './issuer-evidence.mjs';
+import {quoteWithMarketCap,valuationQuote} from './issuer-evidence.mjs';
 
 export function analysisOptions(args) {
   if(typeof args.ticker!=='string'||! /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(args.ticker)||args.detail!==undefined&&!['summary','full'].includes(args.detail))
@@ -13,11 +13,13 @@ export function analysisOptions(args) {
 
 export function stockAnalysis(ticker,raw,snapshot,{now=Date.now(),headlines=[],fxReference=null,detail='full',errors=[],includeView=false}={}) {
   const history=normalizeStockHistory(raw,ticker,{now});
-  if(history?.quote)history.quote=quoteWithMarketCap(history,snapshot?.byTicker?.[ticker]?.issuerMetadata,now);
+  const financial=snapshot?.byTicker?.[ticker];
+  if(history?.quote)history.quote=quoteWithMarketCap(history,financial?.issuerMetadata,now);
   const series=history ? {...history,splitHistoryFrom:history.prices[0]?.date,prices:history.prices.slice(-400),stale:raw.stale===true} : {ticker,prices:[],source:'unavailable',instrumentType:raw?.instrumentType};
   const item=scoreSeries(series,headlines,{now,fxReference});
+  item.valuationQuote=valuationQuote(history?.quote,financial,fxReference,now);
   const {facts,rating,confidence,selection}=analyzeCompany(item,snapshot,{now});
-  const financial=snapshot?.byTicker?.[ticker],quote=item.quote;
+  const quote=item.quote;
   const technicalKeys=['sma20','sma50','sma200','rsi14','macd','oneMonth','threeMonth','sixMonth','volatility','atrPercent','averageVolume60','averageDollarVolume','volumePressure','latest'];
   const missing=Object.values(facts.metrics).filter(m=>m.value===null).map(m=>({metric:m.key,reason:m.reason||'Required validated inputs are missing.'}));
   const documentedPeers = new Map((selection.classification?.comparableActivities||[]).map(peer=>[peer.ticker,peer]));
@@ -25,7 +27,8 @@ export function stockAnalysis(ticker,raw,snapshot,{now=Date.now(),headlines=[],f
     discoveredCount:selection.classification?.comparableActivities?.length??null,candidateCount:selection.peers.length,
     included:selection.peers.map(peer=>({ticker:peer.ticker,period:peer.periodEnd,source:peer.provider??null,
       reportingCurrency:peer.currency??null,activity:documentedPeers.get(peer.ticker)?.activity??null,
-      comparabilitySource:documentedPeers.get(peer.ticker)?.sourceUrl??null,availableMetrics:selection.metricCoverage[peer.ticker]})),
+      comparabilitySource:documentedPeers.get(peer.ticker)?.sourceUrl??null,availableMetrics:selection.metricCoverage[peer.ticker],
+      valuationBasis:peer.analysisMarket?.valuationQuote?.valuationBasis??null})),
     exclusions:selection.excluded};
   const eligibilityReasons=[...(item.isFund?['Company ratings do not apply to ETFs.']:[]),...(facts.financial?['A financial-sector-specific model is required.']:[]),...(facts.stale?['Annual financial data are missing, stale or future-dated.']:[]),...(!facts.sector?['Verified industry classification is unavailable.']:[]),...(rating.coverage<FUNDAMENTAL_MODEL.minimumCoverage?['Scorable peer-family coverage is below 75%.']:[]),...Object.entries(rating.categories).filter(([,v])=>v.coverage<FUNDAMENTAL_MODEL.minimumCategoryCoverage).map(([k])=>k+' has less than 50% scorable family coverage.')];
   const fundamentalErrors=[];
@@ -43,7 +46,7 @@ export function stockAnalysis(ticker,raw,snapshot,{now=Date.now(),headlines=[],f
   const response={status:history&&Number.isFinite(item.score)&&rating.score!==null?'available':history||financial?.available?'partial':'unavailable',ticker,
     identification:{ticker,companyName:selection.classification?.companyName||financial?.companyName||quote?.name||ticker,industry:selection.classification?.industry??null,sector:selection.classification?.sic?.slice(0,2)??null,classification:selection.classification,sectorClassification:'SEC SIC major group. Peers require the full four-digit SIC activity class.',exchange:quote?.exchange??selection.classification?.exchange??financial?.exchange??null,currency:history?.currency??financial?.currency??null,instrumentType:item.instrumentType??null},
     modelVersions:{fundamental:rating.version,technical:item.scoreVersion,dataConfidence:'data-confidence-v1'},
-    fundamental:{...rating,available:Number.isFinite(rating.score),eligible:rating.score!==null,eligibilityReasons:[...eligibilityReasons,...fundamentalErrors.map(e=>e.message)],metrics:facts.metrics,weights:FUNDAMENTAL_MODEL.weights,missing,errors:fundamentalErrors,marketCapitalization:quote?.marketCap??null,marketCapEvidence:quote?.marketCapEvidence??null,peerDiagnostics},
+    fundamental:{...rating,available:Number.isFinite(rating.score),eligible:rating.score!==null,eligibilityReasons:[...eligibilityReasons,...fundamentalErrors.map(e=>e.message)],metrics:facts.metrics,weights:FUNDAMENTAL_MODEL.weights,missing,errors:fundamentalErrors,marketCapitalization:quote?.marketCap??null,marketCapEvidence:quote?.marketCapEvidence??null,valuationBasis:item.valuationQuote?.valuationBasis??null,peerDiagnostics},
     technical:{score:item.score,version:item.scoreVersion,available:Number.isFinite(item.score),reason:item.dataQuality.reason??null,signal:item.label,indicators:Object.fromEntries(technicalKeys.map(k=>[k,item[k]??null])),coverage:item.scoreCoverage,breakdown:item.scoreBreakdown||[],conditions:item.reasons||[],risks:item.flags||[]},
     dataConfidence:{...confidence,financialMetricCoverage:rating.metricCoverage,reportingPeriod:financial?.periodEnd??null,financialRetrievedAt:financial?.retrievedAt??null,quoteTimestamp:quote?.quoteTime??null,historyTimestamp:item.technicalAsOf??history?.historyAsOf??null,stale:!!raw?.stale||facts.stale,sources:{price:history?.source??null,quote:quote?.source??null,financial:financial?.provider??null}},
     assessment:{label:rating.label,strengths:rating.strengths,weaknesses:rating.weaknesses,technicalConditions:item.reasons,risks:[...facts.warnings,...(item.flags||[])],missing,preliminary:{label:'Preliminary financial observations — not a comparable Fundamental Score',facts:preliminary,interpretation:preliminary.length?'Reported profitability, cash flow and funding are visible, but business quality and relative value cannot be ranked without the missing evidence.':'No sufficiently validated company observations are available.'},interpretation:'Descriptive research assessment, not a prediction or trade instruction.'},

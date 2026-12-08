@@ -17,11 +17,13 @@ import {verifiedClassification} from '../js/analysis/issuer-classification.js';
 import {createPersistentMarketCache} from './market-coverage.mjs';
 import {FUNDAMENTAL_MODEL} from '../js/analysis/fundamental-rating.js';
 import {TECHNICAL_SCORE_VERSION} from '../js/analysis/technical-policy.js';
-import {readIssuerEvidence,quoteWithMarketCap} from './issuer-evidence.mjs';
+import {readIssuerEvidence,quoteWithMarketCap,valuationQuote} from './issuer-evidence.mjs';
+import {withAnnualFilingEvidence} from './annual-filing-evidence.mjs';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
 const PUBLISHED_FUNDAMENTALS_KEY = "published:annual-fundamentals";
+const ANALYSIS_FX_KEY = 'fx:usd-eur-reference';
 const failed = dataError;
 const date = (value, now) => (typeof value === "string" || value instanceof Date) && Number.isFinite(new Date(value).getTime()) && new Date(value).getTime() <= now
   ? new Date(value).toISOString() : null;
@@ -40,6 +42,22 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   let fundamentalsRequest, fundamentalsUntil = 0;
   let lastFundamentals = null;
   let lastAnalysisFx=null;
+
+  async function analysisExchangeRate(env,{refresh=false}={}) {
+    try {
+      if(refresh&&market.loadExchangeRate){
+        const cache=createPersistentMarketCache(env?.DB,{now:clock});
+        const result=await cache.get(ANALYSIS_FX_KEY,()=>market.loadExchangeRate(),
+          {ttl:60*60000,validate:value=>!!normalizeExchangeRate(value,{now:clock()})});
+        lastAnalysisFx=normalizeExchangeRate(result.value,{now:clock()})||lastAnalysisFx;
+      }else if(env?.DB){
+        const row=await env.DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind(ANALYSIS_FX_KEY).first();
+        if(row?.payload)lastAnalysisFx=normalizeExchangeRate(JSON.parse(row.payload),{now:clock()})||lastAnalysisFx;
+      }
+    }catch{ /* Dated valid reference data remains usable after refresh failure. */ }
+    return normalizeExchangeRate(lastAnalysisFx,{now:clock()})||
+      normalizeExchangeRate(await readAsset('data/exchange-rate.json').catch(()=>null),{now:clock()});
+  }
 
   async function publishedFundamentals(env) {
     if(!env?.DB)return null;
@@ -190,7 +208,8 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
         return record?.ticker === ticker && record.available === true && retrieved && /^[A-Z]{3}$/.test(record.currency || "")
           ? [{ snapshot, record, retrieved }] : [];
       });
-      const record = selectFinancialRecord(ticker,candidates.map(candidate=>candidate.record),{now:clock()});
+      const record = dynamic.byTicker[ticker]?.filingEvidenceAt ? dynamic.byTicker[ticker] :
+        selectFinancialRecord(ticker,candidates.map(candidate=>candidate.record),{now:clock()});
       if (identities.get(ticker)?.type === "ETF") return {ticker, assetType:"ETF", status:"unavailable", metrics:null, latestSuccessfulUpdateAt:null, errors:[failed("ETF_METRICS_UNSUPPORTED", "Annual company accounts do not apply to this ETF.", {ticker})]};
       if (!record) return { ticker, status: "unavailable", metrics: null, latestSuccessfulUpdateAt: null,
         errors: [failures.get(ticker) || (broadFunds.has(ticker) || VWCE_TICKERS.includes(ticker) ? failed("ETF_METRICS_UNSUPPORTED", "Company financial metrics do not apply to this known fund.")
@@ -269,7 +288,9 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     if(env?.DB){const rows=await env.DB.prepare(`SELECT key,payload FROM market_cache WHERE payload IS NOT NULL
       AND (key LIKE 'financial:%' OR key LIKE 'issuer:%') ORDER BY key LIMIT 1500`).all();
       for(const row of rows.results)try{const value=JSON.parse(row.payload);cache.set(row.key,value);if(row.key.startsWith('financial:'))records.push(value);}catch{}}
-    const evidence = readIssuerEvidence(await readAsset('data/issuer-evidence.json').catch(()=>null),clock());
+    const [issuerCatalog,annualEvidence]=await Promise.all([
+      readAsset('data/issuer-evidence.json').catch(()=>null),readAsset('data/annual-filing-evidence.json').catch(()=>null)]);
+    const evidence = readIssuerEvidence(issuerCatalog,clock());
     const grouped = new Map();
     for (const record of records) {
       if (!record?.ticker) continue;
@@ -278,11 +299,12 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     }
     const byTicker=new Map();
     for(const ticker of new Set([...grouped.keys(),...evidence.keys()])) {
-      const record=selectFinancialRecord(ticker,grouped.get(ticker)||[],{now:clock()});
+      let record=selectFinancialRecord(ticker,grouped.get(ticker)||[],{now:clock()});
       const metadata=evidence.get(ticker)||verifiedClassification(cache.get('issuer:'+ticker)||record?.issuerMetadata,{now:clock()});
+      record=withAnnualFilingEvidence(record,metadata,annualEvidence,clock());
       if(record||metadata)byTicker.set(ticker,{...(record||{ticker,available:false}),issuerMetadata:metadata||undefined});
     }
-    return {byTicker,histories:new Map(),hasPublished};
+    return {byTicker,histories:new Map(),hasPublished,annualEvidence};
   }
   async function cachedAnalysisHistory(ticker,env,universe) {
     if (!env?.DB) return null;
@@ -305,6 +327,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const original=record,providerErrors=[];
     if(refresh&&companyProvider&&(!record?.available||record.historyOrigin==='legacy_source_reconstruction'||!record.annualHistory?.length||clock()-Date.parse(record.retrievedAt)>=7*DAY))try{const current=await companyProvider.company(ticker);record=selectFinancialRecord(ticker,[record,current].filter(Boolean),{now:clock()})||record;}catch(error){providerErrors.push(failed('METRICS_UNAVAILABLE',error instanceof ApiError?error.message:'Company financial refresh failed; validated prior observations are retained.',{ticker,retryable:true}));}
     if(refresh&&companyProvider?.classification){const result=await companyProvider.classification(ticker,{hint:record});if(record||result.metadata)record={...(record||{ticker,cik:result.metadata.cik,companyName:result.metadata.companyName,available:false,metrics:{},annualHistory:[]}),...(result.metadata?{issuerMetadata:result.metadata}:{}),classificationStatus:result};}
+    if(record?.available&&!record.filingEvidenceAt)record=withAnnualFilingEvidence(record,record.issuerMetadata,universe.annualEvidence,clock());
     if(record)universe.byTicker.set(ticker,record);
     const selection=includePeers?peerSelection(record,[...universe.byTicker.values()],{now:clock()}):{peers:[],excluded:[]};
     const peers=[];
@@ -322,39 +345,43 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const revisions = async () => {
       if (!env?.DB) return null;
       const peerKeys=dependencies.flatMap(symbol=>['history:'+symbol,'financial:'+symbol,'issuer:'+symbol]);
-      const keys=[PUBLISHED_FUNDAMENTALS_KEY,...peerKeys];
+      const keys=[PUBLISHED_FUNDAMENTALS_KEY,ANALYSIS_FX_KEY,...peerKeys];
       // The claimed lease and retry timestamp change without a new observation.
       // Only a change to the subject or a potential peer invalidates its cohort.
       const scope=documented?`key IN (${keys.map(()=>'?').join(',')})`:
-        "(key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%' OR key = ?)";
+        "(key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%' OR key IN (?,?))";
       const {results}=await env.DB.prepare(`SELECT key,succeeded_at,CASE WHEN key IN (?,?) THEN error ELSE NULL END AS error
-        FROM market_cache WHERE payload IS NOT NULL AND ${scope} ORDER BY key`).bind(...ownKeys,...(documented?keys:[PUBLISHED_FUNDAMENTALS_KEY])).all();
+        FROM market_cache WHERE payload IS NOT NULL AND ${scope} ORDER BY key`).bind(...ownKeys,...(documented?keys:[PUBLISHED_FUNDAMENTALS_KEY,ANALYSIS_FX_KEY])).all();
       return digestText(JSON.stringify(results));
     };
     const inputRevision = await revisions();
     const versions = [FUNDAMENTAL_MODEL.version, TECHNICAL_SCORE_VERSION, 'data-confidence-v1'].join(':');
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v9:'+ticker,async()=>{
+    const result=await persistent.get('analysis:v10:'+ticker,async()=>{
       universe ||= await publicUniverse(env,{cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
         cacheOnly?cachedAnalysisHistory(ticker,env,universe).then(row=>row||embedded?.byTicker?.[ticker]):market.loadHistory(ticker),
         financialSnapshot(ticker,env,{refresh:!cacheOnly,universe}),
-        cacheOnly?normalizeExchangeRate(lastAnalysisFx,{now:clock()})||await readAsset('data/exchange-rate.json').catch(()=>null):market.loadExchangeRate?.()
+        analysisExchangeRate(env,{refresh:!cacheOnly})
       ]);
       const errors=[['prices',price],['financialMetrics',financial]].filter(([,r])=>r.status==='rejected').map(([component,r])=>failed(r.reason instanceof ApiError?r.reason.code:'PROVIDER_UNAVAILABLE',r.reason instanceof ApiError?r.reason.message:'The '+component+' request failed; usable components are retained.',{ticker,retryable:true}));
       if(fx.status==='fulfilled')lastAnalysisFx=normalizeExchangeRate(fx.value,{now:clock()})||lastAnalysisFx;
       const snapshot=financial.status==='fulfilled'?financial.value:null;
+      const fxReference=normalizeExchangeRate(lastAnalysisFx,{now:clock()});
+      for (const peer of snapshot?.peers||[]) {
+        peer.analysisMarket.valuationQuote=valuationQuote(peer.analysisQuote,peer,fxReference,clock());
+      }
       errors.push(...(snapshot?.providerErrors||[]));
-      const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
+      const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference,errors,includeView:true});
       bundle.analysis.snapshotId=await digestText(JSON.stringify(bundle));
-      bundle.schemaVersion=9;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
+      bundle.schemaVersion=10;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
       bundle.awaitingPublication=cacheOnly&&!universe.hasPublished;
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===9&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===10&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
     const analysis={...result.value.analysis,analysisSnapshotStale:result.stale};
     if(result.stale){
       analysis.errors=[...analysis.errors,failed('ANALYSIS_SNAPSHOT_RETAINED',result.error||'A newer analysis is pending. This snapshot is historical.',{ticker,retryable:true})];
