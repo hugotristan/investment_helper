@@ -56,13 +56,14 @@ test('NOW annual EPS and dilution use the issuer-documented stock split exactly 
   const issuer=issuers.get('NOW');
   const source={...financial('NOW'),cik:issuer.cik,currency:'USD',retrievedAt:'2026-12-08T10:00:00Z'};
   const record=withAnnualFilingEvidence(source,issuer,catalog,now);
-  const day={date:'2025-12-17T14:30:00Z',numerator:5,denominator:1};
+  const day={date:'2025-12-18T14:30:00Z',numerator:5,denominator:1};
   const facts=deriveFundamentals(record,{...splits,splits:[day]},{now});
   assert.equal(record.annualHistory.find(r=>r.end==='2022-12-31').values.dilutedShares,1017675000);
   assert.equal(facts.metrics.epsGrowth.value,1.67/1.37-1);
   assert.equal(facts.metrics.epsCagr.value,(1.67/.32)**(1/3)-1);
   assert(Number.isFinite(facts.metrics.dilution.value));
   assert.equal(deriveFundamentals(record,{...splits,splits:[{...day,numerator:10}]},{now}).metrics.dilution.value,null);
+  assert.equal(deriveFundamentals(record,{...splits,splits:[{...day,date:'2025-12-19'}]},{now}).metrics.dilution.value,null);
 });
 
 test('five peers still need five observations per metric and the established coverage gates',()=>{

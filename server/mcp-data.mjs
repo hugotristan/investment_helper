@@ -50,13 +50,16 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
         const result=await cache.get(ANALYSIS_FX_KEY,()=>market.loadExchangeRate(),
           {ttl:60*60000,validate:value=>!!normalizeExchangeRate(value,{now:clock()})});
         lastAnalysisFx=normalizeExchangeRate(result.value,{now:clock()})||lastAnalysisFx;
-      }else if(env?.DB){
-        const row=await env.DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind(ANALYSIS_FX_KEY).first();
-        if(row?.payload)lastAnalysisFx=normalizeExchangeRate(JSON.parse(row.payload),{now:clock()})||lastAnalysisFx;
       }
-    }catch{ /* Dated valid reference data remains usable after refresh failure. */ }
-    return normalizeExchangeRate(lastAnalysisFx,{now:clock()})||
-      normalizeExchangeRate(await readAsset('data/exchange-rate.json').catch(()=>null),{now:clock()});
+    }catch{ /* Try the most recent validated D1 reference after a failed refresh. */ }
+    const current=normalizeExchangeRate(lastAnalysisFx,{now:clock()});
+    if(current)return current;
+    if(env?.DB)try{
+        const row=await env.DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind(ANALYSIS_FX_KEY).first();
+        const stored=row?.payload&&normalizeExchangeRate(JSON.parse(row.payload),{now:clock()});
+        if(stored)return stored;
+    }catch{ /* Try the bundled reference after an unavailable or malformed cache row. */ }
+    return normalizeExchangeRate(await readAsset('data/exchange-rate.json').catch(()=>null),{now:clock()});
   }
 
   async function publishedFundamentals(env) {
@@ -357,7 +360,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     const inputRevision = await revisions();
     const versions = [FUNDAMENTAL_MODEL.version, TECHNICAL_SCORE_VERSION, 'data-confidence-v1'].join(':');
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v10:'+ticker,async()=>{
+    const result=await persistent.get('analysis:v11:'+ticker,async()=>{
       universe ||= await publicUniverse(env,{cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
@@ -375,13 +378,13 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       errors.push(...(snapshot?.providerErrors||[]));
       const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference,errors,includeView:true});
       bundle.analysis.snapshotId=await digestText(JSON.stringify(bundle));
-      bundle.schemaVersion=10;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
+      bundle.schemaVersion=11;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
       bundle.awaitingPublication=cacheOnly&&!universe.hasPublished;
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===10&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===11&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
     const analysis={...result.value.analysis,analysisSnapshotStale:result.stale};
     if(result.stale){
       analysis.errors=[...analysis.errors,failed('ANALYSIS_SNAPSHOT_RETAINED',result.error||'A newer analysis is pending. This snapshot is historical.',{ticker,retryable:true})];

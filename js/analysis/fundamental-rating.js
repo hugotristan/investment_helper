@@ -21,7 +21,8 @@ export function deriveFundamentals(record,item={}, {now=Date.now()}={}){
  const quote=item.valuationQuote||item.quote||{},qtime=Date.parse(quote.quoteTime),quoteValid=quote.ticker===record?.ticker&&quote.currency===record?.currency&&finite(quote.price)&&quote.price>0&&qtime<=now&&now-qtime<=7*DAY;
  const splitFrom=Date.parse(item.splitHistoryFrom||item.prices?.[0]?.date);
  const verifiedSince=date=>item.splitsComplete===true&&Number.isFinite(splitFrom)&&splitFrom<=Date.parse(date);
- const usesSplitBasis=(r,key,event)=>r?.sources?.[key]?.length&&r.sources[key].every(source=>source.splitBasis&&Date.parse(source.splitBasis.date)===Math.floor(Date.parse(event.date)/DAY)*DAY&&
+ const usesSplitBasis=(r,key,event)=>r?.sources?.[key]?.length&&r.sources[key].every(source=>source.splitBasis&&
+   [source.splitBasis.date,source.splitBasis.tradingDate].some(date=>Date.parse(date)===Math.floor(Date.parse(event.date)/DAY)*DAY)&&
    source.splitBasis.numerator===event.numerator&&source.splitBasis.denominator===event.denominator&&Date.parse(source.splitBasis.filed)<=now);
  const hasSplitSince=(r,key)=>!verifiedSince(r?.end)||(item.splits||[]).some(event=>Date.parse(event.date)>Date.parse(r.end)&&Date.parse(event.date)<=now&&!usesSplitBasis(r,key,event));
  const split=hasSplitSince(row,'dilutedEPS');

@@ -26,9 +26,11 @@ export function withAnnualFilingEvidence(record, classification, catalog, now) {
   if (!latest || record?.periodEnd > latest.reportEnd) return record;
   const split = evidence.splitBasis;
   const splitFiling = filings[split?.filing];
-  const splitBasis = splitFiling && date(split.date) && split.date <= splitFiling.reportEnd &&
+  const tradingDate=split?.tradingDate;
+  const tradingDateValid=!tradingDate||date(tradingDate)&&Date.parse(tradingDate)-Date.parse(split.date)===DAY;
+  const splitBasis = splitFiling && date(split.date) && split.date <= splitFiling.reportEnd && tradingDateValid &&
     Number.isInteger(split.numerator) && split.numerator>0 && Number.isInteger(split.denominator) && split.denominator>0 ?
-    {date:split.date,numerator:split.numerator,denominator:split.denominator,url:splitFiling.url,filed:splitFiling.filed} : null;
+    {date:split.date,tradingDate,numerator:split.numerator,denominator:split.denominator,url:splitFiling.url,filed:splitFiling.filed} : null;
   const byEnd = new Map();
   for (const year of evidence.years || []) {
     const filing = filings[year.filing];

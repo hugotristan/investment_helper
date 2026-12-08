@@ -34,7 +34,7 @@
     "NOW": {
       "cik": "1373715",
       "currency": "USD",
-      "splitBasis":{"date":"2025-12-17","numerator":5,"denominator":1,"filing":0},
+      "splitBasis":{"date":"2025-12-17","tradingDate":"2025-12-18","numerator":5,"denominator":1,"filing":0},
       "filings": [
         {"form":"10-K","filed":"2026-01-29","reportEnd":"2025-12-31","accession":"000137371526000007","document":"now-20251231.htm"},
         {"form":"10-K","filed":"2025-01-30","reportEnd":"2024-12-31","accession":"000137371525000010","document":"now-20241231.htm"}
