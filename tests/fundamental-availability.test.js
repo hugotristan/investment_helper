@@ -145,12 +145,25 @@ test('new observations invalidate a shared snapshot before its TTL and an expire
  assert.equal(fresh.snapshotId,screen.results[0].snapshotId);
  assert.equal(fresh.observation.quoteTimestamp,raw.quote.quoteTime);
  time+=30*86400000;
- await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v8:MSFT').run();
+ await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v9:MSFT').run();
  const retained=await data.analysis({DB},'workspace',{ticker:'MSFT'});
  assert.equal(retained.analysisSnapshotStale,true);
  assert.equal(retained.technical.score,null);
  assert.equal(retained.technical.historicalScore,fresh.technical.score);
  assert.equal(retained.observation.quoteTimestamp,fresh.observation.quoteTimestamp);
+});
+test('a documented cohort ignores unrelated imports but a peer observation invalidates its snapshot',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let time=filingTime;
+ const data=createMcpData({market:{loadHistory:async()=>null},now:()=>time,fetchImpl:offline,
+  assets:{'data/issuer-evidence.json':JSON.stringify(catalog)}});
+ const first=await data.analysis({DB},'owner',{ticker:'MSFT'});
+ time+=1000;
+ await cacheRecord(DB,'history:VICR',history('VICR'));
+ const same=await data.analysis({DB},'owner',{ticker:'MSFT'});
+ assert.equal(same.snapshotId,first.snapshotId);
+ await cacheRecord(DB,'history:BOX',history('BOX'));
+ const fresh=await data.analysis({DB},'owner',{ticker:'MSFT'});
+ assert.notEqual(fresh.snapshotId,first.snapshotId);
 });
 test('a cold cache-only screen uses the current shared annual publication without querying individual providers',async t=>{
  const DB=createLocalDatabase();t.after(()=>DB.close());let requests=0;

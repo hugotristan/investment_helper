@@ -316,18 +316,25 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return {schemaVersion:1,generatedAt:new Date(clock()).toISOString(),peers,peerExclusions:selection.excluded,byTicker:record?{[ticker]:record}:{},providerErrors,providerStatus:record?.available?'available':'unavailable',retained:!!original&&record===original};
   }
   async function analysisBundle(env,ticker,{cacheOnly=false,universe}={}) {
+    const documented=(readIssuerEvidence(await readAsset('data/issuer-evidence.json').catch(()=>null),clock())).get(ticker);
+    const dependencies=[ticker,...(documented?.comparableActivities||[]).map(peer=>peer.ticker)];
+    const ownKeys=['history:'+ticker,'financial:'+ticker];
     const revisions = async () => {
       if (!env?.DB) return null;
-      // Read revision metadata only. Peer prices and fundamentals can change
-      // independently of the subject, so they also invalidate comparisons.
-      const {results}=await env.DB.prepare(`SELECT key,succeeded_at,expires_at,retry_at FROM market_cache
-        WHERE payload IS NOT NULL AND (key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%' OR key = ?) ORDER BY key`).bind(PUBLISHED_FUNDAMENTALS_KEY).all();
+      const peerKeys=dependencies.flatMap(symbol=>['history:'+symbol,'financial:'+symbol,'issuer:'+symbol]);
+      const keys=[PUBLISHED_FUNDAMENTALS_KEY,...peerKeys];
+      // The claimed lease and retry timestamp change without a new observation.
+      // Only a change to the subject or a potential peer invalidates its cohort.
+      const scope=documented?`key IN (${keys.map(()=>'?').join(',')})`:
+        "(key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%' OR key = ?)";
+      const {results}=await env.DB.prepare(`SELECT key,succeeded_at,CASE WHEN key IN (?,?) THEN error ELSE NULL END AS error
+        FROM market_cache WHERE payload IS NOT NULL AND ${scope} ORDER BY key`).bind(...ownKeys,...(documented?keys:[PUBLISHED_FUNDAMENTALS_KEY])).all();
       return digestText(JSON.stringify(results));
     };
     const inputRevision = await revisions();
     const versions = [FUNDAMENTAL_MODEL.version, TECHNICAL_SCORE_VERSION, 'data-confidence-v1'].join(':');
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v8:'+ticker,async()=>{
+    const result=await persistent.get('analysis:v9:'+ticker,async()=>{
       universe ||= await publicUniverse(env,{cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
@@ -341,13 +348,13 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       errors.push(...(snapshot?.providerErrors||[]));
       const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
       bundle.analysis.snapshotId=await digestText(JSON.stringify(bundle));
-      bundle.schemaVersion=8;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
+      bundle.schemaVersion=9;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
       bundle.awaitingPublication=cacheOnly&&!universe.hasPublished;
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===8&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===9&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
     const analysis={...result.value.analysis,analysisSnapshotStale:result.stale};
     if(result.stale){
       analysis.errors=[...analysis.errors,failed('ANALYSIS_SNAPSHOT_RETAINED',result.error||'A newer analysis is pending. This snapshot is historical.',{ticker,retryable:true})];
