@@ -132,7 +132,8 @@ test('new observations invalidate a shared snapshot before its TTL and an expire
  const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW;
  let raw=history('MSFT',400);
  await cacheRecord(DB,'history:MSFT',raw);
- const data=createMcpData({market:{loadHistory:async()=>raw},now:()=>time,fetchImpl:offline});
+ const data=createMcpData({market:{loadHistory:async()=>raw},now:()=>time,
+  fetchImpl:async()=>Response.json({schemaVersion:1,generatedAt:'2026-11-12',byTicker:{}})});
  const first=await data.analysis({DB},'workspace',{ticker:'MSFT'});
  assert(Number.isFinite(first.technical.score));
  time+=1000;
@@ -144,12 +145,33 @@ test('new observations invalidate a shared snapshot before its TTL and an expire
  assert.equal(fresh.snapshotId,screen.results[0].snapshotId);
  assert.equal(fresh.observation.quoteTimestamp,raw.quote.quoteTime);
  time+=30*86400000;
- await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v7:MSFT').run();
+ await DB.prepare('UPDATE market_cache SET retry_at=? WHERE key=?').bind(time+60000,'analysis:v8:MSFT').run();
  const retained=await data.analysis({DB},'workspace',{ticker:'MSFT'});
  assert.equal(retained.analysisSnapshotStale,true);
  assert.equal(retained.technical.score,null);
  assert.equal(retained.technical.historicalScore,fresh.technical.score);
  assert.equal(retained.observation.quoteTimestamp,fresh.observation.quoteTimestamp);
+});
+test('a cold cache-only screen uses the current shared annual publication without querying individual providers',async t=>{
+ const DB=createLocalDatabase();t.after(()=>DB.close());let requests=0;
+ await cacheRecord(DB,'history:VICR',history('VICR',1100));
+ const embedded={schemaVersion:1,generatedAt:'2026-11-11',byTicker:{}};
+ const published={...embedded,generatedAt:'2026-11-13',byTicker:{VICR:financial('VICR'),MSFT:financial('MSFT')}};
+ const options={market:{loadHistory:offline},companyProvider:{company:offline},now:NOW,
+  assets:{'data/fundamentals.json':JSON.stringify(embedded)},fetchImpl:async()=>{requests++;return Response.json(published);}};
+ const initial=createMcpData(options);
+ const cold=await initial.screen({DB},'owner',{universe:'explicit',tickers:['VICR']});
+ assert.equal(requests,0);
+ assert.equal(cold.results[0].fundamental.metrics.freeCashFlow.value,null);
+ const warmed=await initial.analysis({DB},'owner',{ticker:'VICR'});
+ assert.equal(warmed.fundamental.metrics.freeCashFlow.value,1.5e7);
+ await cacheRecord(DB,'history:MSFT',history('MSFT',1100));
+ const restarted=createMcpData(options);
+ const screen=await restarted.screen({DB},'owner',{universe:'explicit',tickers:['MSFT']});
+ const direct=await restarted.analysis({DB},'owner',{ticker:'MSFT'});
+ assert.equal(requests,1);
+ assert.equal(screen.results[0].snapshotId,direct.snapshotId);
+ assert.equal(screen.results[0].fundamental.metrics.freeCashFlow.value,1.5e7);
 });
 test('SEC index access denial does not suppress permitted submissions; SEC 429 still blocks both hosts',async t=>{
  const DB=createLocalDatabase();t.after(()=>DB.close());let time=NOW,indexCalls=0,submissionCalls=0;

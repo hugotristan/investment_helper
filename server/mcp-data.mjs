@@ -21,6 +21,7 @@ import {readIssuerEvidence,quoteWithMarketCap} from './issuer-evidence.mjs';
 
 const DAY = 86400000;
 const FUNDAMENTALS_URL = "https://hugotristan.github.io/investment_helper/data/fundamentals.json";
+const PUBLISHED_FUNDAMENTALS_KEY = "published:annual-fundamentals";
 const failed = dataError;
 const date = (value, now) => (typeof value === "string" || value instanceof Date) && Number.isFinite(new Date(value).getTime()) && new Date(value).getTime() <= now
   ? new Date(value).toISOString() : null;
@@ -40,7 +41,37 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   let lastFundamentals = null;
   let lastAnalysisFx=null;
 
-  async function loadFundamentals() {
+  async function publishedFundamentals(env) {
+    if(!env?.DB)return null;
+    try {
+      const row=await env.DB.prepare('SELECT payload FROM market_cache WHERE key = ?').bind(PUBLISHED_FUNDAMENTALS_KEY).first();
+      if(!row?.payload)return null;
+      const bytes=Uint8Array.from(atob(row.payload),c=>c.charCodeAt(0));
+      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const value=JSON.parse(await readBoundedText(new Response(stream),4*1024*1024));
+      return validSnapshot(value)?value:null;
+    }catch{return null;}
+  }
+  async function persistPublishedFundamentals(env,snapshot) {
+    if(!env?.DB)return;
+    try {
+      const stream=new Blob([JSON.stringify(snapshot)]).stream().pipeThrough(new CompressionStream('gzip'));
+      const bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+      if(bytes.length>1300000)return;
+      const chunks=[];
+      for(let offset=0;offset<bytes.length;offset+=8192)chunks.push(String.fromCharCode(...bytes.subarray(offset,offset+8192)));
+      const time=Date.parse(snapshot.generatedAt);
+      await env.DB.prepare(`INSERT INTO market_cache(key,payload,succeeded_at,expires_at,retry_at,lease_until) VALUES(?,?,?,?,0,0)
+        ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,succeeded_at=excluded.succeeded_at,expires_at=excluded.expires_at
+        WHERE market_cache.succeeded_at < excluded.succeeded_at`).bind(PUBLISHED_FUNDAMENTALS_KEY,btoa(chunks.join('')),time,time+7*DAY).run();
+    }catch{ /* The current isolate can still use successfully retrieved data. */ }
+  }
+  async function loadFundamentals(env,{cacheOnly=false}={}) {
+    if(cacheOnly){
+      const [embedded,stored]=await Promise.all([readAsset("data/fundamentals.json").catch(()=>null),publishedFundamentals(env)]);
+      const published=stored||lastFundamentals;
+      return {snapshots:[embedded,published].filter(validSnapshot),hasPublished:!!published};
+    }
     if (fundamentalsRequest && clock() < fundamentalsUntil) return fundamentalsRequest;
     fundamentalsUntil = clock() + 5 * 60000;
     fundamentalsRequest = (async () => {
@@ -70,9 +101,14 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
         refreshError = failed("FUNDAMENTALS_REFRESH_FAILED", "The published financial snapshot could not be loaded. Any retained figures keep their original successful retrieval time.");
         fundamentalsUntil = clock() + failureCooldown;
       } finally { clearTimeout(timer); }
-      if (published) lastFundamentals = published;
+      const previous=await publishedFundamentals(env);
+      if(previous&&(!published||Date.parse(previous.generatedAt)>Date.parse(published.generatedAt)))published=previous;
+      if (published) {
+        lastFundamentals = published;
+        if(!previous||Date.parse(previous.generatedAt)<Date.parse(published.generatedAt))await persistPublishedFundamentals(env,published);
+      }
       const snapshots = [embedded, lastFundamentals].filter(validSnapshot);
-      return { snapshots, refreshError };
+      return { snapshots, refreshError, hasPublished:!!lastFundamentals };
     })();
     return fundamentalsRequest;
   }
@@ -136,7 +172,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   }
 
   async function metrics(tickers,env) {
-    const { snapshots:publishedSnapshots, refreshError } = await loadFundamentals();
+    const { snapshots:publishedSnapshots, refreshError } = await loadFundamentals(env);
     const snapshots = [...publishedSnapshots];
     const dynamic = { schemaVersion:1, generatedAt:new Date(clock()).toISOString(), byTicker:{} };
     const identities = new Map(), failures = new Map();
@@ -227,8 +263,8 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       }),
       prices: priceData, financialMetrics: financialData, errors: [...p.errors, ...w.errors, ...(priceData?.errors || []), ...(financialData?.errors || [])] };
   }
-  async function publicUniverse(env,{refresh=true,publishedSnapshots}={}) {
-    const snapshots=publishedSnapshots??(refresh?(await loadFundamentals()).snapshots:[await readAsset('data/fundamentals.json').catch(()=>null),lastFundamentals].filter(validSnapshot));
+  async function publicUniverse(env,{publishedSnapshots,cacheOnly=false}={}) {
+    const {snapshots,hasPublished}=publishedSnapshots?{snapshots:publishedSnapshots}:await loadFundamentals(env,{cacheOnly});
     const cache=new Map(),records=snapshots.flatMap(snapshot=>Object.values(snapshot.byTicker||{}));
     if(env?.DB){const rows=await env.DB.prepare(`SELECT key,payload FROM market_cache WHERE payload IS NOT NULL
       AND (key LIKE 'financial:%' OR key LIKE 'issuer:%') ORDER BY key LIMIT 1500`).all();
@@ -246,7 +282,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       const metadata=evidence.get(ticker)||verifiedClassification(cache.get('issuer:'+ticker)||record?.issuerMetadata,{now:clock()});
       if(record||metadata)byTicker.set(ticker,{...(record||{ticker,available:false}),issuerMetadata:metadata||undefined});
     }
-    return {byTicker,histories:new Map()};
+    return {byTicker,histories:new Map(),hasPublished};
   }
   async function cachedAnalysisHistory(ticker,env,universe) {
     if (!env?.DB) return null;
@@ -264,7 +300,7 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
     return universe.histories.get(ticker);
   }
   async function financialSnapshot(ticker,env,{refresh=true,universe,includePeers=true}={}) {
-    universe ||= await publicUniverse(env,{refresh});
+    universe ||= await publicUniverse(env);
     let record=universe.byTicker.get(ticker);
     const original=record,providerErrors=[];
     if(refresh&&companyProvider&&(!record?.available||record.historyOrigin==='legacy_source_reconstruction'||!record.annualHistory?.length||clock()-Date.parse(record.retrievedAt)>=7*DAY))try{const current=await companyProvider.company(ticker);record=selectFinancialRecord(ticker,[record,current].filter(Boolean),{now:clock()})||record;}catch(error){providerErrors.push(failed('METRICS_UNAVAILABLE',error instanceof ApiError?error.message:'Company financial refresh failed; validated prior observations are retained.',{ticker,retryable:true}));}
@@ -285,14 +321,14 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       // Read revision metadata only. Peer prices and fundamentals can change
       // independently of the subject, so they also invalidate comparisons.
       const {results}=await env.DB.prepare(`SELECT key,succeeded_at,expires_at,retry_at FROM market_cache
-        WHERE payload IS NOT NULL AND (key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%') ORDER BY key`).all();
+        WHERE payload IS NOT NULL AND (key LIKE 'history:%' OR key LIKE 'financial:%' OR key LIKE 'issuer:%' OR key = ?) ORDER BY key`).bind(PUBLISHED_FUNDAMENTALS_KEY).all();
       return digestText(JSON.stringify(results));
     };
     const inputRevision = await revisions();
     const versions = [FUNDAMENTAL_MODEL.version, TECHNICAL_SCORE_VERSION, 'data-confidence-v1'].join(':');
     const persistent=createPersistentMarketCache(env?.DB,{now:clock});
-    const result=await persistent.get('analysis:v7:'+ticker,async()=>{
-      universe ||= await publicUniverse(env,{refresh:!cacheOnly});
+    const result=await persistent.get('analysis:v8:'+ticker,async()=>{
+      universe ||= await publicUniverse(env,{cacheOnly});
       const embedded=cacheOnly?await readAsset('data/prices.json').catch(()=>null):null;
       const [price,financial,fx]=await Promise.allSettled([
         cacheOnly?cachedAnalysisHistory(ticker,env,universe).then(row=>row||embedded?.byTicker?.[ticker]):market.loadHistory(ticker),
@@ -305,12 +341,13 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
       errors.push(...(snapshot?.providerErrors||[]));
       const bundle=stockAnalysis(ticker,price.status==='fulfilled'?price.value:null,snapshot,{now:clock(),fxReference:normalizeExchangeRate(lastAnalysisFx,{now:clock()}),errors,includeView:true});
       bundle.analysis.snapshotId=await digestText(JSON.stringify(bundle));
-      bundle.schemaVersion=7;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
+      bundle.schemaVersion=8;bundle.ticker=ticker;bundle.versions=versions;bundle.inputRevision=await revisions();
+      bundle.awaitingPublication=cacheOnly&&!universe.hasPublished;
       bundle.analysis.snapshotCreatedAt=new Date(clock()).toISOString();bundle.analysis.snapshotPolicy='One public analysis snapshot shared across MCP and website for five minutes; compare snapshotId before comparing results.';
       bundle.financialSnapshot={...bundle.financialSnapshot,peers:[],peerMetadata:bundle.analysis.peerObservations};
       // Persist JSON types, never raw Date objects or isolate-specific wrappers.
       return JSON.parse(JSON.stringify(bundle));
-    },{ttl:5*60000,validate:b=>b?.schemaVersion===7&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision});
+    },{ttl:5*60000,validate:b=>b?.schemaVersion===8&&b.ticker===ticker&&b.versions===versions&&typeof b.analysis?.snapshotId==='string'&&Date.parse(b.analysis.snapshotCreatedAt)<=clock(),isCurrent:b=>b.inputRevision===inputRevision&&(cacheOnly||!b.awaitingPublication)});
     const analysis={...result.value.analysis,analysisSnapshotStale:result.stale};
     if(result.stale){
       analysis.errors=[...analysis.errors,failed('ANALYSIS_SNAPSHOT_RETAINED',result.error||'A newer analysis is pending. This snapshot is historical.',{ticker,retryable:true})];
@@ -333,13 +370,14 @@ export function createMcpData({ market, assets, now = Date.now, fetchImpl = (url
   async function screen(env,userId,args) {
     validateScreen(args);
     const universe=args.universe??'tracked';
-    const source=await publicUniverse(env,{refresh:false});
+    let sharedUniverse;
     let tickers;
     if(universe==='explicit')tickers=args.tickers;
     else if(universe==='cache')tickers=env?.DB?(await env.DB.prepare("SELECT key FROM market_cache WHERE payload IS NOT NULL AND key LIKE 'history:%' ORDER BY key LIMIT 1500").all()).results.map(row=>row.key.slice(8)):[];
     else {const [p,w]=await Promise.all([portfolio(env,userId),watchlists(env,userId)]);tickers=[...new Set([...(universe!=='watchlists'?p.holdings.map(h=>h.ticker).filter(Boolean):[]),...(universe!=='portfolio'?w.watchlists.flatMap(w=>w.tickers):[])])];}
     return screenBatch(tickers,args,async ticker=>{
-      return (await analysisBundle(env,ticker,{cacheOnly:true,universe:source})).analysis;
+      sharedUniverse ||= publicUniverse(env,{cacheOnly:true});
+      return (await analysisBundle(env,ticker,{cacheOnly:true,universe:await sharedUniverse})).analysis;
     },{now:clock()});
   }
   async function validateTicker(ticker) {const info=await companyProvider?.identity(ticker);return info?.ticker===ticker&&['stock','ETF'].includes(info.type);}
