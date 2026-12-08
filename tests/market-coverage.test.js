@@ -18,6 +18,16 @@ test('background refresh covers newly purchased non-watchlist holding without mo
 test('on-demand price endpoint covers an untracked symbol and exposes original dated observation',async t=>{const DB=db(t);await records(DB,[],[]);const app=createApp({}, {now:()=>NOW,fetchImpl:async url=>String(url).includes('/chart/')?Response.json(chart('TTWO')):new Response('',{status:403})});const response=await app.fetch(new Request('https://example.test/api/market/history?ticker=ttwo',{headers:{'oai-authenticated-user-id':'owner'}}),{DB});assert.equal(response.status,200);const result=await response.json();assert.equal(result.ticker,'TTWO');assert.equal(result.quote.quoteTime,'2026-11-12T21:00:00.000Z');assert.equal((await DB.prepare('SELECT tickers FROM watchlists').first()).tickers,'[]');});
 import {createRefreshAuthorization} from '../server/refresh-auth.mjs';
 import {coveragePlan,acceptCoverageResults} from '../server/coverage-updater.mjs';
+import {publishCoverageBatch} from '../scripts/coverage-batch.mjs';
+test('scheduled import discards an obsolete coverage revision but propagates permission and server failures',async()=>{
+ const entries=[{ticker:'MSFT'}],plan={revision:'1:2',offset:4};
+ assert.deepEqual(await publishCoverageBatch(async(path,body)=>({path,body}),plan,entries),{path:'/api/market/refresh-results',body:{...plan,entries}});
+ const fail=(status,code)=>async()=>{throw Object.assign(new Error(code),{status,code});};
+ assert.equal(await publishCoverageBatch(fail(409,'COVERAGE_CHANGED'),plan,entries),null);
+ for(const [status,code] of [[409,'OTHER_CONFLICT'],[403,'FORBIDDEN'],[503,'WORKSPACE_UNAVAILABLE']]){
+  await assert.rejects(publishCoverageBatch(fail(status,code),plan,entries),{status,code});
+ }
+});
 import {createPriceProviderFetch} from '../server/market-coverage.mjs';
 
 test('scheduled runner plan includes un-watched holdings, retains organization and resumes the entire union',async t=>{
